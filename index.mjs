@@ -175,6 +175,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
 
   const authUsage = async (auth) => {
     const usageKey = uidOf(auth)
+    const actions = cardActions ? [{ id: "checkin-now", label: "立即签到" }] : undefined
     const [creditResult, inviteResult] = await Promise.allSettled([
       usageCache.read(usageKey, () =>
         withAccountSessionRecovery(auth, (current) => fetchCredits(current), { renew: renewFor }).then((r) => r.value),
@@ -213,7 +214,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     }
     if (creditResult.status === "fulfilled") {
       const value = creditResult.value
-      return { plan: "Croli", balance: `${value.balance} 积分`, windows }
+      return { plan: "Croli", balance: `${value.balance} 积分`, windows, ...(actions ? { actions } : {}) }
     }
     const reason = creditResult.reason
     const rejected = isAccountSessionRejected(reason)
@@ -222,9 +223,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       : `${reason?.message ?? reason}；模型调用不受影响`
     if (windows.length > 0) {
       windows.push(usageWindow({ name: "提示", textOnly: true, display: message }))
-      return { plan: "Croli", windows }
+      return { plan: "Croli", windows, ...(actions ? { actions } : {}) }
     }
-    return { plan: "Croli", windows: [], error: message }
+    return { plan: "Croli", windows: [], error: message, ...(actions ? { actions } : {}) }
   }
 
   const doCheckin = async (auth, { manual = false } = {}) => {
