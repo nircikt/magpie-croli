@@ -1,4 +1,4 @@
-# magpie-croli-plus
+# magpie-croli
 
 Croli 多智能体客户端网关的 magpie 供应商插件。把 Croli 的免费模型接进 magpie / OpenCode，并集成积分、每日签到、每日任务与邀请功能。
 
@@ -25,7 +25,7 @@ DeepSeek V4.1 Flash、GPT-6 Luna、GPT-6.1 Sol、GPT-5.6 Sol、GPT-5.6 Luna、Cl
 ## 安装
 
 ```bash
-magpie plugin add github:nircikt/magpie-croli-plus
+magpie plugin add github:nircikt/magpie-croli
 magpie plugin login croli
 ```
 
