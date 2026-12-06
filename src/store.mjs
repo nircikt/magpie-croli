@@ -1,0 +1,42 @@
+// src/store.mjs —— 插件自己的小型持久化（只在 ~/.cache/magpie 下）
+//
+// 文件名一律带账号指纹（<前缀>-<uid 指纹>.json），绝不把 per-account 状态放模块级变量。
+// 写入用独立临时名 + 原子替换。
+
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+export function cacheDir() {
+  return join(homedir(), ".cache", "magpie")
+}
+
+export function fileOf(prefix, tag) {
+  return join(cacheDir(), `${prefix}-${tag}.json`)
+}
+
+export function readJson(file, fallback = null) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return fallback
+  }
+}
+
+export function writeJson(file, value) {
+  try {
+    mkdirSync(cacheDir(), { recursive: true })
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 })
+    renameSync(tmp, file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function removeFile(file) {
+  try {
+    rmSync(file, { force: true })
+  } catch {}
+}

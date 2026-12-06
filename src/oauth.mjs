@@ -1,0 +1,180 @@
+// src/oauth.mjs —— Clerk OAuth（PKCE S256 + 127.0.0.1 loopback）
+//
+// 与官方桌面客户端同款公共客户端；浏览器由宿主用系统默认程序打开。
+// 回调只接受本机 loopback、校验 state；超时/取消都能收尾。
+
+import { createHash, randomBytes } from "node:crypto"
+import { createServer } from "node:http"
+
+import { CLERK_CLIENT_ID, CLERK_ISSUER } from "./context.mjs"
+import { OFFICIAL_UA } from "./http.mjs"
+
+function base64url(buffer) {
+  return Buffer.from(buffer).toString("base64url")
+}
+
+export function generatePkce() {
+  const verifier = base64url(randomBytes(48))
+  const challenge = base64url(createHash("sha256").update(verifier).digest())
+  return { verifier, challenge }
+}
+
+export function randomState() {
+  return base64url(randomBytes(24))
+}
+
+export function decodeJwt(token) {
+  try {
+    const part = String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
+    const payload = JSON.parse(Buffer.from(part, "base64").toString("utf8"))
+    return { payload }
+  } catch {
+    return { payload: {} }
+  }
+}
+
+export function buildOAuthUrl({ redirectUri, challenge, state, clientId = CLERK_CLIENT_ID }) {
+  const url = new URL(`${CLERK_ISSUER}/oauth/authorize`)
+  url.searchParams.set("response_type", "code")
+  url.searchParams.set("client_id", clientId)
+  url.searchParams.set("redirect_uri", redirectUri)
+  url.searchParams.set("scope", "profile email offline_access")
+  url.searchParams.set("code_challenge", challenge)
+  url.searchParams.set("code_challenge_method", "S256")
+  url.searchParams.set("state", state)
+  return url.toString()
+}
+
+async function tokenRequest(form, { fetchImpl = fetch } = {}) {
+  const response = await fetchImpl(`${CLERK_ISSUER}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": OFFICIAL_UA },
+    body: new URLSearchParams(form).toString(),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(data?.error_description || data?.error || `Clerk OAuth token 返回 HTTP ${response.status}`)
+  }
+  return data
+}
+
+export async function exchangeOAuthCode({ code, redirectUri, verifier, clientId = CLERK_CLIENT_ID, fetchImpl = fetch }) {
+  const data = await tokenRequest({
+    grant_type: "authorization_code",
+    client_id: clientId,
+    code,
+    redirect_uri: redirectUri,
+    code_verifier: verifier,
+  }, { fetchImpl })
+  const accessToken = String(data?.access_token ?? "")
+  const refreshToken = String(data?.refresh_token ?? "")
+  const expiresIn = Number(data?.expires_in)
+  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+    throw new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in")
+  }
+  return { accessToken, refreshToken, expiresIn }
+}
+
+export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}) {
+  const data = await tokenRequest({
+    grant_type: "refresh_token",
+    client_id: CLERK_CLIENT_ID,
+    refresh_token: refreshToken,
+  }, { fetchImpl })
+  const accessToken = String(data?.access_token ?? "")
+  const expiresIn = Number(data?.expires_in)
+  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+    throw new Error("Clerk 续期响应缺少 access_token 或有效 expires_in")
+  }
+  return {
+    accessToken,
+    refreshToken: String(data?.refresh_token ?? refreshToken),
+    expiresIn,
+  }
+}
+
+/**
+ * 起一个一次性 loopback 回调，返回 { redirectUri, wait(), close() }。
+ * wait() 成功解析出 { code, state }；超时/取消抛错；close() 幂等。
+ */
+export async function startLoopback({ state, path = "/callback", timeoutMs = 5 * 60_000, signal } = {}) {
+  const server = createServer()
+  let settle
+  const done = new Promise((resolve, reject) => {
+    let finished = false
+    const finish = (fn, value) => {
+      if (finished) return
+      finished = true
+      fn(value)
+      server.close(() => {})
+    }
+    const timer = setTimeout(() => finish(reject, new Error("登录超时：等待浏览器回调超过 5 分钟")), timeoutMs)
+    signal?.addEventListener("abort", () => finish(reject, new Error("登录已取消")), { once: true })
+    server.on("request", (req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1")
+      if (url.pathname !== path) {
+        res.writeHead(404).end("not found")
+        return
+      }
+      const error = url.searchParams.get("error")
+      if (error) {
+        res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end("<h2>登录未完成</h2><p>请回到 Magpie 查看错误后重试。</p>")
+        clearTimeout(timer)
+        finish(reject, new Error(url.searchParams.get("error_description") || error))
+        return
+      }
+      const code = url.searchParams.get("code") ?? ""
+      const returned = url.searchParams.get("state") ?? ""
+      if (!code || returned !== state) {
+        res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end("<h2>回调校验失败</h2><p>state 不匹配，请重新登录。</p>")
+        return
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+        "<!doctype html><meta charset=\"utf-8\"><title>Croli</title><h2>登录回调已收到</h2><p>可以关闭此页面并返回 Magpie。</p>",
+      )
+      clearTimeout(timer)
+      finish(resolve, { code, state: returned })
+    })
+  })
+  const ready = new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      settle = server.address().port
+      resolve()
+    })
+  })
+  await ready
+  return {
+    redirectUri: `http://127.0.0.1:${settle}${path}`,
+    wait: () => done,
+    close: () => {
+      try {
+        server.close()
+      } catch {}
+    },
+  }
+}
+
+/** 准备一次完整登录：返回 { url, redirectUri, complete(), close() }。 */
+export async function beginOAuth({ timeoutMs = 5 * 60_000, signal } = {}) {
+  const { verifier, challenge } = generatePkce()
+  const state = randomState()
+  const loopback = await startLoopback({ state, timeoutMs, signal })
+  const redirectUri = loopback.redirectUri
+  return {
+    url: buildOAuthUrl({ redirectUri, challenge, state }),
+    redirectUri,
+    async complete({ fetchImpl = fetch } = {}) {
+      try {
+        const callback = await loopback.wait()
+        const token = await exchangeOAuthCode({ code: callback.code, redirectUri, verifier, fetchImpl })
+        const decoded = decodeJwt(token.accessToken)
+        return { ...token, payload: decoded.payload }
+      } finally {
+        loopback.close()
+      }
+    },
+    close: () => loopback.close(),
+  }
+}

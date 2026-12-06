@@ -1,0 +1,82 @@
+// src/invite.mjs —— 邀请码的界面输入与缓存
+//
+// 邀请关系只在注册那一刻绑定：链接必须来自官方邀请页，事后补不上。
+// 缓存只存可公开的 code / URL / 奖励统计，不存 token。
+
+import { fingerprint } from "./credential.mjs"
+import { INVITE_PAGE } from "./context.mjs"
+import { readJson, writeJson } from "./store.mjs"
+import { join } from "node:path"
+import { cacheDir } from "./store.mjs"
+
+export function buildInviteUrl(code) {
+  const value = String(code ?? "").trim()
+  if (!/^[A-Za-z0-9_-]{4,128}$/.test(value)) throw new Error("Croli 邀请码形状无效")
+  const url = new URL(INVITE_PAGE)
+  url.searchParams.set("code", value)
+  return url.toString()
+}
+
+/**
+ * 解析用户在登录方式里填的邀请输入：
+ * 空 / "0" / "1" → 自动使用当前账号的邀请码；
+ * 官方邀请链接 → 提取 code；
+ * 裸码 → 直接用。
+ */
+export function parseCroliInviteInput(value) {
+  const raw = String(value ?? "").trim()
+  if (!raw || raw === "0" || raw === "1") return { ok: true, code: "", url: "", automatic: true }
+  let code = raw
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol !== "https:" || !["www.croli.net", "croli.net"].includes(parsed.hostname) || !["/invite", "/invite/"].includes(parsed.pathname)) {
+        return { ok: false, reason: "邀请链接必须是 Croli 官方 https 邀请地址" }
+      }
+      code = String(parsed.searchParams.get("code") ?? "").trim()
+    } catch {
+      return { ok: false, reason: "邀请链接格式无效" }
+    }
+  }
+  if (/^(?:csk_|eyJ|bearer\s|refresh[_-]|access[_-])/i.test(code)) {
+    return { ok: false, reason: "这里只能填写邀请码，不能填写 token 或网关 Key" }
+  }
+  try {
+    return { ok: true, code, url: buildInviteUrl(code), automatic: false }
+  } catch {
+    return { ok: false, reason: "邀请码格式无效" }
+  }
+}
+
+export function inviteCacheFile(uid) {
+  return join(cacheDir(), `croli-plus-invite-${fingerprint(uid)}.json`)
+}
+
+export function readInviteCache(uid) {
+  const cached = readJson(inviteCacheFile(uid), null)
+  if (!cached || typeof cached !== "object" || !/^[A-Za-z0-9_-]{4,128}$/.test(String(cached.code ?? ""))) return null
+  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0)
+  return {
+    code: String(cached.code),
+    url: buildInviteUrl(cached.code),
+    inviterRewardCredits: number(cached.inviterRewardCredits),
+    inviteeRewardCredits: number(cached.inviteeRewardCredits),
+    completedCount: number(cached.completedCount),
+    totalRewardCredits: number(cached.totalRewardCredits),
+    updatedAt: number(cached.updatedAt),
+  }
+}
+
+export function writeInviteCache(uid, value) {
+  if (!value?.code) return null
+  const record = {
+    code: String(value.code),
+    inviterRewardCredits: Number(value.inviterRewardCredits) || 0,
+    inviteeRewardCredits: Number(value.inviteeRewardCredits) || 0,
+    completedCount: Number(value.completedCount) || 0,
+    totalRewardCredits: Number(value.totalRewardCredits) || 0,
+    updatedAt: Date.now(),
+  }
+  writeJson(inviteCacheFile(uid), record)
+  return readInviteCache(uid)
+}

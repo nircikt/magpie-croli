@@ -1,0 +1,11 @@
+{
+  "package": "magpie-croli-plus",
+  "name": "Croli 积分工作台 Croli Credits Studio",
+  "providers": [
+    "croli"
+  ],
+  "summary": {
+    "en": "Croli gateway for magpie: device-signed model calls, desktop or browser sign-in, credits, daily check-in, daily-task settlement and invite links.",
+    "zh": "magpie 里的 Croli 供应商：设备签名模型调用、本机或浏览器登录、积分、每日签到、每日任务结算与邀请链接。"
+  }
+}
