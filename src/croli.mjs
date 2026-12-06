@@ -246,17 +246,22 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       redirect: "error",
     })
     if (response.status === 403 || response.status === 404) {
-      const clone = response.clone()
-      return readBody(clone).then((data) => {
-        const text = errorText(data)
-        if (response.status === 403 && /device|signature|access_denied|x-croli/i.test(text)) {
-          return errorResponse(`Croli 设备签名校验未通过：${text}`, 403, CODES.invalidRequest)
-        }
-        if (isModelUnserved(text)) {
-          return errorResponse(`Croli 网关无可用渠道：${text}`, 404, CODES.modelNotFound)
-        }
-        return response
-      })
+      const data = await readBody(response.clone())
+      const text = errorText(data)
+      if (response.status === 403 && /has been banned|user .*banned/i.test(text)) {
+        return errorResponse(
+          "该 Croli 账号在网关侧被封禁（User has been banned），模型调用被拒绝；积分仍在账户里。换一个 Croli 账号登录即可继续使用。",
+          403,
+          CODES.invalidRequest,
+        )
+      }
+      if (response.status === 403 && /device|signature|access_denied|x-croli/i.test(text)) {
+        return errorResponse(`Croli 设备签名校验未通过：${text}`, 403, CODES.invalidRequest)
+      }
+      if (isModelUnserved(text)) {
+        return errorResponse(`Croli 网关无可用渠道：${text}`, 404, CODES.modelNotFound)
+      }
+      return response
     }
     return response
   } catch (error) {
