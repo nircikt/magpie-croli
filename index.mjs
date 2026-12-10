@@ -34,7 +34,7 @@ import {
 } from "./src/croli-account.mjs"
 import { beginOAuth } from "./src/oauth.mjs"
 import { resolveAccountLabel } from "./src/account-name.mjs"
-import { accountJwtOf, credentialKindOf, uidOf } from "./src/credential.mjs"
+import { accountJwtOf, credentialKindOf, fingerprint, uidOf } from "./src/credential.mjs"
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
@@ -87,6 +87,10 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   const usageCache = createUsageCache({ ttlMs: 60_000, failTtlMs: 5_000 })
   const refreshLock = createRefreshLock()
   const checkinLock = createRefreshLock({ replayMs: 0 })
+  // 一次性 refresh_token 轮换后，宿主内存里仍是旧 token：按账号指纹回放最近一次续期结果。
+  // 所有续期（含 withAccountSessionRecovery 内部触发的）都经 renewFor 记录。
+  const recentRenewals = new Map()
+  const RENEWAL_REPLAY_MS = 10 * 60_000
   const cardActions = input?.magpie?.cardActions === true
   const option = (key, fallback) => {
     try {
@@ -175,7 +179,17 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
 
   const exchangeRelayKeyWith = (jwt) => exchangeRelayKey(jwt)
 
-  const renewFor = (auth) => refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth))
+  const renewFor = async (auth) => {
+    const fp = fingerprint(uidOf(auth) || auth?.refresh || "")
+    const cached = recentRenewals.get(fp)
+    // 回放前校验凭据还没过期：JWT TTL < 10min 或网关 key 在窗口内被外部轮换时，
+    // 旧 value 已失效仍回放会让宿主 10min 内一直拿过期凭据、持续 401。
+    const stillValid = cached?.value && (!cached.value.expires || Number(cached.value.expires) > Date.now())
+    if (cached && stillValid && Date.now() - cached.at < RENEWAL_REPLAY_MS) return cached.value
+    const value = await refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth))
+    if (value?.refresh) recentRenewals.set(fp, { value, at: Date.now() })
+    return value
+  }
 
   const authUsage = async (auth) => {
     const usageKey = uidOf(auth)
@@ -383,7 +397,8 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       async models(provider, { auth } = {}) {
         const fallback = staticModels()
         if (!gatewayKeyOf(auth)) return fallback
-        const ck = uidOf(auth) || "anon"
+        // 缓存键必须含网关 Key 指纹：同 uid 换 Key 重登后不能回放旧 Key 拉的目录。
+        const ck = `${uidOf(auth) || "anon"}:${fingerprint(gatewayKeyOf(auth) || "")}`
         const failedAt = catalogFailAt.get(ck)
         if (failedAt && Date.now() - failedAt < 30_000) return fallback
         try {

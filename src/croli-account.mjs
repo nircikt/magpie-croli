@@ -8,10 +8,10 @@
 
 import { refreshOAuthToken } from "./oauth.mjs"
 import { persistDesktopAuth } from "./desktop-import.mjs"
-import { accountJwtOf, fingerprint } from "./credential.mjs"
+import { accountJwtOf, fingerprint, rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
-import { assertGuardAllowed, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess } from "./guard.mjs"
-import { exchangeRelayKey } from "./croli.mjs"
+import { assertGuardAllowed, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
+import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
 import { readInviteCache, writeInviteCache } from "./invite.mjs"
 
 export const CLERK_TOKEN_URL = "https://clerk.croli.net/oauth/token"
@@ -84,6 +84,18 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
   if (!response.ok) {
     throw fail(errorText(data) || `Croli 账户接口 HTTP ${response.status}`, response.status, data?.error?.code || data?.code || CODES.upstreamError, { data })
   }
+  // 200 + 业务错误信封：不能当成功数据（否则签到报"没有任务"、续期卡死、封禁漏检）。
+  const vendor = vendorErrorOf(data)
+  if (vendor) {
+    const text = String(vendor.message)
+    if (/unauthenticated|session.?expired|invalid[_ -]?token|登录态/i.test(text)) {
+      throw fail(text, 401, CODES.sessionExpired, { data })
+    }
+    if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
+      throw fail(text, 403, CODES.invalidRequest, { data })
+    }
+    throw fail(text, vendor.status, vendor.code, { data })
+  }
   return data
 }
 
@@ -142,7 +154,8 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
     { env, platform },
   ).catch(() => false)
 
-  const existing = String(auth?.access ?? "").trim()
+  // BUG：上轮凭据改顶层 key 后，这里还只读 access → 降级分支永远抛错（relay 抖动即掉登录）。
+  const existing = rawCredentialOf(auth)
   let relay
   try {
     relay = await exchangeRelayKey(token.accessToken, { fetchImpl })
@@ -246,6 +259,7 @@ export async function recordDailyConversation(auth, model, { fetchImpl = fetch }
   if (taskDone(task)) {
     g.chatDay = today
     g.chatDone = true
+    persistAccountGuard(auth)
     return { ok: true, status: "done", credit: 0 }
   }
   const identity = String(auth?.metadata?.userId || auth?.uid || auth?.access || auth?.key || "account")
@@ -275,6 +289,7 @@ export async function recordDailyConversation(auth, model, { fetchImpl = fetch }
   if (taskDone(current)) {
     g.chatDay = today
     g.chatDone = true
+    persistAccountGuard(auth)
     return { ok: true, status: "claimed", credit: rewardOf(current) }
   }
   return { ok: true, status: "reported", credit: 0 }

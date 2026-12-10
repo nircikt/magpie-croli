@@ -105,16 +105,27 @@ function corruptCredentialError(cause) {
 }
 
 let memo = null
+// 无客户端/凭据损坏的机器：负结果也缓存一小段时间，避免每个请求同步 spawn
+// powershell.exe + Add-Type C# 编译（冷 JIT 可达秒级，阻塞事件循环）。
+const NEGATIVE_TTL_MS = 60_000
+let negativeUntil = 0
 
 /**
- * 读取本机设备身份。进程内缓存一次。
+ * 读取本机设备身份。进程内缓存一次；无凭据时负缓存 60s。
  * CROLI_DEVICE_KEY_DISABLE=1 时返回 null（CI/测试用）。
  */
 export function loadDeviceIdentity({ exec, env = process.env, platform = process.platform, refresh = false } = {}) {
   if (env?.CROLI_DEVICE_KEY_DISABLE === "1") return null
-  if (!refresh && memo) return memo
+  const now = Date.now()
+  if (!refresh) {
+    if (memo) return memo
+    if (negativeUntil > now) return null
+  }
   const b64 = readCredentialFromWindows({ exec, env, platform })
-  if (!b64) return null
+  if (!b64) {
+    negativeUntil = now + NEGATIVE_TTL_MS
+    return null
+  }
   let identity
   try {
     identity = identityFromPkcs8(b64)
@@ -128,6 +139,7 @@ export function loadDeviceIdentity({ exec, env = process.env, platform = process
 
 export function resetDeviceIdentityCache() {
   memo = null
+  negativeUntil = 0
 }
 
 /**

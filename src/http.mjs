@@ -11,6 +11,7 @@ export const CODES = Object.freeze({
   modelNotFound: "model_not_found", // 404 只搁置这个模型
   concurrencyConflict: "concurrency_conflict", // 409
   rateLimited: "rate_limited", // 429
+  aborted: "aborted", // 499 用户/宿主主动取消（不是上游故障，不能触发 failover）
   upstreamUnavailable: "upstream_unavailable", // 503 上游 5xx
   upstreamTimeout: "upstream_timeout", // 504 超时
   upstreamError: "upstream_error", // 502 默认桶

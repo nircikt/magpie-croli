@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.1.3 — 三次全面自检（两份独立审计，14 项确认修复 + 6 项回归）
+
+**P1（会破坏防封持久化 / 造成空回复）**
+- `accountKeyOf` 优先级对齐 `rawCredentialOf`（key 先于 access）：修复同账号在"旧 access + 新 key"或续期整体替换时状态文件分裂、封禁态丢失、预算清零的问题。
+- 续期回放命中前校验 `expires`：不再在 10min 窗口内反复返回已过期凭据导致持续 401。
+- 流式折叠改成真正的 `chat.completion.chunk` 序列（`choices[].delta` + `[DONE]`），不再把 `chat.completion`（`choices[].message`）塞进 data 帧——后者会让 AI SDK 读出空回复（link-assistant/formal-ai#604 同款坑）。
+- `wantsStream` 从改写后的 `body` 判定：输入是 `Request` 对象也能识别，不再退回空回复。
+
+**P2**
+- `fetchJson` / `requestJson` 归一 200 + 业务错误信封：鉴权/封禁类映射回 401/403，会话自愈与护栏熔断重新生效；不再误报"没有签到任务"或额度缺字段。
+- `vendorErrorOf` 收窄成功白名单：去掉 200–299 数字区间，裸 `code:201/299 + message` 不再被当成功放行。
+- usage-cache 单飞修复：等待超时不再清 pending（后台 load 自然结束写值），并发调用不重复打上游；新增 lastGood，连续失败超过 failTtl 仍回退到最后成功余额。
+- 用户/宿主取消（`signal.aborted`）返回 499 `aborted`，不再误报 504 触发网关 failover 重试。
+- 设备凭据负结果缓存 60s：无客户端/凭据损坏的机器不再每请求同步 spawn PowerShell 编译 C#。
+- 流式工具调用的 chunk 补 `index`，AI SDK 能正确累积分片。
+
+**P3 / 自检器**
+- `scripts/check.mjs` 的 console 检查逻辑反转修复（原来 src 文件带 console 恒通过）。
+- 删除折叠分支中未使用的 `rawText` 全 body 读取；定时器 `unref` 避免堆积。
+- 补 `npm run check` script；新增 5 项回归测试（F1/F4/F5/F8/B1/abort）。
+
+测试：64/64 通过；`scripts/check.mjs` CHECK PASS。
+
+## 0.1.2 — 二次全面自检（8 项修复 + 2 项回归）
+
+**P1**
+- 额度失败缓存不再把 `Error` 对象当成功值返回（原来 5s 内第二次读显示 "undefined 积分"）。
+- 续期降级分支改 `rawCredentialOf`：relay 目录抖动时不再因只读 `access` 而掉登录。
+- 一次性 refresh_token 轮换后，按账号指纹回放最近续期结果，宿主拿旧 token 不再 invalid_grant。
+- `stream:true` + 上游 200 合法 JSON（忽略 stream）折叠成 SSE 单帧 + `[DONE]`，不再空回复；去掉 `content-length`/`content-encoding`。
+
+**P2**
+- 护栏状态（封禁/退避/日预算/首聊）持久化到 `~/.cache/magpie`，off/on 与重启后封禁态保留、预算跨日自动归零、首聊不重复上报。
+- `vendorErrorOf` 边界：`error.code` 与精确成功码（0/200/success/ok）走成功白名单；顶层 2xx 数字区间因会放行 `code:201/299` 业务错误，已在 0.1.3 撤销。
+- 目录缓存键加了 Key 指纹：同 uid 换 Key 重登后不再回放旧目录。
+- OAuth abort 统一清 timer；signal 提前 aborted 立即结束，不再白等 5 分钟。
+- 首次退避回到 15s（原来 30s）。
+
+测试：59/59 通过；`scripts/check.mjs` CHECK PASS。
+
 ## 0.1.1 — 全面自检修复（15 项）
 
 **灾难级**

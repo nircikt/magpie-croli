@@ -64,8 +64,12 @@ function deviceHeadersOrEmpty(input) {
  */
 export function vendorErrorOf(data) {
   if (!data || typeof data !== "object") return null
+  // 只放行明确的成功码，不用 200-299 区间一刀切：上游可能用裸 code:201/299
+  // 表示业务错误，区间放行会把 "code:299 + quota exceeded" 当成功 → 空回复。
+  const okCode = (v) => v == null || v === "" || ["0", "200", "success", "ok"].includes(String(v).toLowerCase())
   const err = data.error
-  if (err && typeof err === "object" && (err.message || err.code)) {
+  if (err && typeof err === "object" && (err.message || (err.code && !okCode(err.code)))) {
+    // error.code 也要过白名单：{"error":{"code":200}} 是成功信封，不能被当错误文案。
     return { message: String(err.message ?? err.code), status: 502, code: CODES.upstreamError }
   }
   if (typeof err === "string" && err.trim()) {
@@ -73,11 +77,11 @@ export function vendorErrorOf(data) {
   }
   const code = data.error_code ?? data.errcode
   const msg = data.error_msg ?? data.errmsg
-  if (code != null && code !== "" && String(code) !== "0" && String(code) !== "200" && msg) {
+  if (!okCode(code) && msg) {
     return { message: `${code}: ${msg}`, status: 502, code: CODES.upstreamError }
   }
   const top = data.code
-  if (top != null && top !== "" && !["0", "200", "success", "ok"].includes(String(top).toLowerCase()) && (data.message || data.msg)) {
+  if (!okCode(top) && (data.message || data.msg)) {
     return { message: `${top}: ${data.message ?? data.msg}`, status: 502, code: CODES.upstreamError }
   }
   return null
@@ -105,6 +109,20 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
   if (!response.ok) {
     const message = errorText(data) || `Croli 接口返回 HTTP ${response.status}`
     throw fail(message, response.status, data?.error?.code || data?.code || (response.status === 401 ? CODES.sessionExpired : CODES.upstreamError))
+  }
+  // 200 + JSON 业务错误信封：不能当成功数据返回（否则额度/目录/登录各自退化成
+  // "缺字段"或假成功，且封禁/鉴权错误被包成 502 让自愈与熔断失效）。
+  const vendor = vendorErrorOf(data)
+  if (vendor) {
+    const text = `${vendor.message}`
+    // 鉴权/封禁类映射回真实语义，让 withAccountSessionRecovery / guard banned 能识别。
+    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|登录态|token.*(invalid|expired)/i.test(text)) {
+      throw fail(text, 401, CODES.sessionExpired)
+    }
+    if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
+      throw fail(text, 403, CODES.invalidRequest)
+    }
+    throw fail(text, vendor.status, vendor.code)
   }
   return data
 }
@@ -326,15 +344,54 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     // 否则错误被当正文吞、provider test 假成功。
     const ctype = String(response.headers.get("content-type") ?? "").toLowerCase()
     if (response.ok && !ctype.includes("text/event-stream")) {
+      // readBody 返回已解析对象（失败时为 {_text}）；要原始文本需从 clone 读。
       const data = await readBody(response.clone())
       const vendor = vendorErrorOf(data)
       if (vendor) {
         return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)
       }
+      // P1#3：调用方要流式，但上游忽略 stream 回了完整 JSON（合法 completion）。
+      // 网关原样转发不转换 → AI SDK 只能读 data: 帧。必须转成 **chat.completion.chunk**
+      // 序列（choices[].delta），不能直接塞 chat.completion（choices[].message），
+      // 否则 AI SDK 读 delta 为空 → 空回复（link-assistant/formal-ai#604 同款坑）。
+      let wantsStream = false
+      try { wantsStream = JSON.parse(String(body ?? "{}"))?.stream === true } catch {}
+      if (wantsStream && data && typeof data === "object" && Array.isArray(data.choices)) {
+        const chunk = (delta, finishReason = null) => `data: ${JSON.stringify({
+          id: data.id,
+          object: "chat.completion.chunk",
+          created: data.created,
+          model: data.model,
+          choices: [{ index: 0, delta, finish_reason: finishReason, logprobs: null }],
+        })}\n\n`
+        let sse = chunk({ role: "assistant" })
+        for (const choice of data.choices) {
+          const msg = choice?.message ?? {}
+          const delta = { ...(msg.content != null ? { content: msg.content } : {}) }
+          // 流式工具调用靠 index 累积分片；补全 index 再塞进 delta。
+          if (Array.isArray(msg.tool_calls)) {
+            delta.tool_calls = msg.tool_calls.map((tc, i) => ({ index: tc?.index ?? i, ...tc }))
+          }
+          if (Object.keys(delta).length) sse += chunk(delta)
+          sse += chunk({}, choice?.finish_reason ?? "stop")
+        }
+        if (data.usage) sse += `data: ${JSON.stringify({ id: data.id, object: "chat.completion.chunk", created: data.created, model: data.model, choices: [], usage: data.usage })}\n\n`
+        sse += "data: [DONE]\n\n"
+        const headers = new Headers(response.headers)
+        headers.delete("content-length")
+        headers.delete("content-encoding")
+        headers.set("content-type", "text/event-stream; charset=utf-8")
+        return new Response(sse, { status: response.status, headers })
+      }
     }
     return response
   } catch (error) {
     const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"
+    // 用户/宿主主动取消（signal.aborted）是 499，不是上游故障；
+    // 否则网关会把取消当 504 去 failover/重试，制造无谓的上游压力。
+    if (init?.signal?.aborted || request?.signal?.aborted) {
+      return errorResponse("请求已取消", 499, CODES.aborted)
+    }
     return errorResponse(
       `Croli 网关${timeout ? "超时" : "网络错误"}：${error?.message ?? error}`,
       timeout ? 504 : 503,

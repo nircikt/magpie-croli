@@ -106,11 +106,14 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
     const finish = (fn, value) => {
       if (finished) return
       finished = true
+      clearTimeout(timer)
       fn(value)
       server.close(() => {})
     }
     const timer = setTimeout(() => finish(reject, new Error("登录超时：等待浏览器回调超过 5 分钟")), timeoutMs)
     signal?.addEventListener("abort", () => finish(reject, new Error("登录已取消")), { once: true })
+    // signal 在 startLoopback 之前就已 aborted：addEventListener 不会补触发，wait() 会白等 5 分钟。
+    if (signal?.aborted) finish(reject, new Error("登录已取消"))
     server.on("request", (req, res) => {
       const url = new URL(req.url, "http://127.0.0.1")
       if (url.pathname !== path) {

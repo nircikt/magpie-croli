@@ -12,7 +12,7 @@ test("403 User has been banned 转成可读中文错误，且保持 403", async 
   const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", INIT, authOf("ban"), { fetchImpl, deviceIdentity: null })
   assert.equal(response.status, 403)
   const body = await response.json()
-  assert.match(body.error.message, /被封禁/)
+  assert.match(body.error.message, /封禁/)
   assert.match(body.error.message, /申诉/)
 })
 

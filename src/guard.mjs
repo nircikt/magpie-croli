@@ -6,8 +6,28 @@
 // 状态按账号隔离：一个号被封不影响其他号；同一账号的网关/账户接口共享封禁与冷却。
 
 import { CODES, isBanned } from "./http.mjs"
+import { fingerprint, rawCredentialOf } from "./credential.mjs"
+import { fileOf, readJson, writeJson } from "./store.mjs"
 
 const guards = new Map()
+
+// 持久化封禁/冷却/日预算：插件 off/on 或 magpie 重启后不能让已封号重新试探、
+// 也不能把每日 500 次预算清零（这两条正是"防封"的核心）。滑窗与 inFlight 不落盘。
+function guardFile(key) {
+  return fileOf("croli-plus-guard", fingerprint(key))
+}
+const PERSISTED = ["banned", "cooldownUntil", "backoffMs", "dayKey", "dayCount", "chatDay", "chatDone"]
+// node --test 子进程带 NODE_TEST_CONTEXT：测试可以读预置状态，但绝不写生产状态文件。
+const ephemeral = () => Boolean(process.env.NODE_TEST_CONTEXT)
+function persistGuard(auth) {
+  if (ephemeral()) return
+  const key = accountKeyOf(auth)
+  const g = guards.get(key)
+  if (!g) return
+  const data = {}
+  for (const k of PERSISTED) data[k] = g[k]
+  writeJson(guardFile(key), data)
+}
 
 const WINDOW_MS = 60_000
 const WINDOW_MAX = 20 // 60 秒窗口内最多 20 次模型调用（社区实测 ~30 次短时密集即触发封禁，留足余量）
@@ -21,7 +41,11 @@ function fail(message, status, code) {
 }
 
 export function accountKeyOf(auth) {
-  return String(auth?.metadata?.userId || auth?.uid || auth?.access || auth?.key || "anonymous")
+  // 必须与 credential.mjs 的 rawCredentialOf 优先级一致（key 先于 access）。
+  // 旧版把 access 排在 key 前：记录同时有旧 access 与新 key 时，同一账号会算出
+  // 两个不同的 guard 文件 → 封禁态/日预算分裂，已封号重新试探（破坏持久化目的）。
+  // userId / uid 是跨续期稳定标识，优先用它们；最后才退到凭据指纹而非明文。
+  return String(auth?.metadata?.userId || auth?.uid || rawCredentialOf(auth) || "anonymous")
 }
 
 /** 本地自然日键（不用 UTC：东八区用 UTC 会在 08:00 才重置预算）。 */
@@ -49,6 +73,19 @@ export function guardOf(auth) {
       inviteAt: 0,
       inviteRecord: null,
     }
+    const saved = readJson(guardFile(key))
+    if (saved && typeof saved === "object") {
+      for (const k of PERSISTED) if (saved[k] !== undefined) g[k] = saved[k]
+      // 自然日切换：预算自动归零，但封禁态永久保留。
+      if (g.dayKey !== localDayKey()) {
+        g.dayKey = localDayKey()
+        g.dayCount = 0
+      }
+      if (g.chatDay !== localDayKey()) {
+        g.chatDay = ""
+        g.chatDone = false
+      }
+    }
     guards.set(key, g)
   }
   return g
@@ -71,6 +108,7 @@ export function guardState(auth) {
 /** 403 banned 显式置封禁；封禁态对所有账号接口与网关请求生效。 */
 export function markGuardBanned(auth) {
   guardOf(auth).banned = true
+  persistGuard(auth)
 }
 
 export function noteGuardFailure(auth, error) {
@@ -78,11 +116,14 @@ export function noteGuardFailure(auth, error) {
   const status = Number(error?.status)
   if (isBanned(status, error?.data ?? { message: error?.message })) {
     g.banned = true
+    persistGuard(auth)
     return
   }
   if (status === 429 || (status >= 500 && status <= 599)) {
-    g.backoffMs = Math.min((g.backoffMs || BACKOFF_BASE_MS) * 2, BACKOFF_CAP_MS)
+    // 首次退避 15s（不是 30s）：g.backoffMs=0 时直接用 BASE，连续失败才翻倍。
+    g.backoffMs = Math.min(g.backoffMs ? g.backoffMs * 2 : BACKOFF_BASE_MS, BACKOFF_CAP_MS)
     g.cooldownUntil = Date.now() + g.backoffMs
+    persistGuard(auth)
   }
 }
 
@@ -90,6 +131,7 @@ export function noteGuardSuccess(auth) {
   const g = guardOf(auth)
   g.backoffMs = 0
   g.cooldownUntil = 0
+  persistGuard(auth)
 }
 
 export function assertGuardAllowed(auth, { kind = "write" } = {}) {
@@ -134,9 +176,15 @@ export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(
   g.window.push(g.lastAt)
   g.dayCount += 1
   g.inFlight = (g.inFlight ?? 0) + 1
+  persistGuard(auth)
 }
 
 export function releaseChatSlot(auth) {
   const g = guardOf(auth)
   g.inFlight = Math.max(0, (g.inFlight ?? 0) - 1)
+}
+
+/** 首聊/邀请等账户侧业务缓存变更后落盘，重启不重复上报。 */
+export function persistAccountGuard(auth) {
+  persistGuard(auth)
 }

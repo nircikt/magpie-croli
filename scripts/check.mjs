@@ -75,7 +75,7 @@ for (const f of files) {
   const text = readFileSync(f, "utf8")
   ok(!localPath.test(text), `无本机绝对路径：${f.replace(root, "")}`)
   ok(!realSecret.test(text), `无真实凭据：${f.replace(root, "")}`)
-  ok(!/console\.(log|error|warn)\(/.test(text) || f.endsWith("index.mjs") === false, `运行时无调试输出：${f.replace(root, "")}`)
+  ok(!/console\.(log|error|warn)\(/.test(text), `运行时无调试输出：${f.replace(root, "")}`)
 }
 
 console.log(fails.length === 0 ? "\nCHECK PASS" : `\nCHECK FAIL (${fails.length})`)
