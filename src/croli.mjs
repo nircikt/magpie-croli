@@ -11,6 +11,7 @@ import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-
 import { isModelUnserved } from "./status.mjs"
 import { BASE, MODEL_SPECS, RELAY_SEARCH, isUsableModel } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
+import { assertGuardAllowed, markGuardBanned, noteGuardFailure, noteGuardSuccess, releaseChatSlot, takeChatSlot } from "./guard.mjs"
 
 export { BASE }
 
@@ -57,6 +58,31 @@ function deviceHeadersOrEmpty(input) {
   }
 }
 
+/**
+ * A1/A9：识别藏在 200 响应体里的厂商业务错误（error 对象/字符串、error_code/error_msg）。
+ * 合法成功信封（code:200/"success"/"0"）不算错误。
+ */
+export function vendorErrorOf(data) {
+  if (!data || typeof data !== "object") return null
+  const err = data.error
+  if (err && typeof err === "object" && (err.message || err.code)) {
+    return { message: String(err.message ?? err.code), status: 502, code: CODES.upstreamError }
+  }
+  if (typeof err === "string" && err.trim()) {
+    return { message: err.slice(0, 300), status: 502, code: CODES.upstreamError }
+  }
+  const code = data.error_code ?? data.errcode
+  const msg = data.error_msg ?? data.errmsg
+  if (code != null && code !== "" && String(code) !== "0" && String(code) !== "200" && msg) {
+    return { message: `${code}: ${msg}`, status: 502, code: CODES.upstreamError }
+  }
+  const top = data.code
+  if (top != null && top !== "" && !["0", "200", "success", "ok"].includes(String(top).toLowerCase()) && (data.message || data.msg)) {
+    return { message: `${top}: ${data.message ?? data.msg}`, status: 502, code: CODES.upstreamError }
+  }
+  return null
+}
+
 async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, method = "GET", body, extraHeaders = {} } = {}) {
   let response
   try {
@@ -84,6 +110,7 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
 }
 
 export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity } = {}) {
+  assertGuardAllowed(auth, { kind: "read" })
   const key = assertKey(auth)
   const url = `${BASE}/models`
   const data = await fetchJson(url, {
@@ -164,6 +191,7 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
 
 /** 积分余额 + 今日免费额度。 */
 export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now } = {}) {
+  assertGuardAllowed(auth, { kind: "read" })
   const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
   const jwt = cleanSecret(metadata.croliAccessToken)
   if (!jwt) throw fail("API Key 模式不读取客户端额度；模型调用不受影响", 400, CODES.invalidRequest)
@@ -238,6 +266,14 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   }
 
   try {
+    assertGuardAllowed(auth)
+  } catch (error) {
+    return errorResponse(error.message, error.status || 429, error.code || CODES.rateLimited)
+  }
+  let slotTaken = false
+  try {
+    await takeChatSlot(auth)
+    slotTaken = true
     const response = await fetchImpl(url, {
       method,
       headers,
@@ -245,12 +281,35 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       signal: init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000),
       redirect: "error",
     })
+    if (response.status === 429 || response.status >= 500) noteGuardFailure(auth, { status: response.status })
+    else if (response.ok) noteGuardSuccess(auth)
+    if (response.status === 429) {
+      const data = await readBody(response.clone())
+      // A3：文案必须命中网关 creditWords（余额/credit/balance），否则 429 被指数重试放大成挂死。
+      const retryAfter = response.headers.get("retry-after")
+      return errorResponse(
+        `Croli 上游限流：账号 credit/余额 配额或请求频率受限（rate_limited）。${errorText(data) || "请稍后重试"}`,
+        429,
+        CODES.rateLimited,
+        retryAfter ? { retryAfter } : {},
+      )
+    }
+    if (response.status === 401) {
+      const data = await readBody(response.clone())
+      const text = errorText(data)
+      // 模型级 401（无权/未开通）只搁置该模型，不能杀整账号。
+      if (isModelUnserved(text) || /premium|not[_ -]?allowed|no[_ -]?permission|无权|未开通/i.test(text)) {
+        return errorResponse(`Croli 该模型无权限或未开通：${text}`, 403, CODES.invalidRequest)
+      }
+      return errorResponse(`Croli 登录态已失效，请重新导入或重新登录：${text}`, 401, CODES.sessionExpired, { signIn: "expired" })
+    }
     if (response.status === 403 || response.status === 404) {
       const data = await readBody(response.clone())
       const text = errorText(data)
       if (response.status === 403 && /has been banned|user .*banned/i.test(text)) {
+        markGuardBanned(auth)
         return errorResponse(
-          "该 Croli 账号在网关侧被封禁（User has been banned），模型调用被拒绝；积分仍在账户里。换一个 Croli 账号登录即可继续使用。",
+          "该 Croli 账号在网关侧被封禁（User has been banned），模型调用被拒绝；积分仍在账户里。请通过 Croli 官方条款页联系邮箱申诉；继续使用请改用官方客户端与合规账号。",
           403,
           CODES.invalidRequest,
         )
@@ -263,6 +322,16 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       }
       return response
     }
+    // A1：200 也可能是 JSON 错误信封（stream:true 请求尤甚）。非 SSE 必须解 body 归一，
+    // 否则错误被当正文吞、provider test 假成功。
+    const ctype = String(response.headers.get("content-type") ?? "").toLowerCase()
+    if (response.ok && !ctype.includes("text/event-stream")) {
+      const data = await readBody(response.clone())
+      const vendor = vendorErrorOf(data)
+      if (vendor) {
+        return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)
+      }
+    }
     return response
   } catch (error) {
     const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"
@@ -271,5 +340,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       timeout ? 504 : 503,
       timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
     )
+  } finally {
+    if (slotTaken) releaseChatSlot(auth)
   }
 }

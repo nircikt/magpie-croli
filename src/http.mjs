@@ -35,12 +35,11 @@ export function jsonResponse(body, status = 200, headers = {}) {
 
 export function errorResponse(message, status, code, extra = {}) {
   const text = String(message ?? "").trim() || "上游没有返回内容"
-  const { signIn, ...headers } = extra
-  return jsonResponse(
-    { error: { message: text, type: code, code, status } },
-    status,
-    signIn ? { "x-magpie-sign-in": signIn, ...headers } : headers,
-  )
+  const { signIn, retryAfter, ...headers } = extra
+  const out = { ...headers }
+  if (signIn) out["x-magpie-sign-in"] = signIn
+  if (retryAfter) out["retry-after"] = String(retryAfter)
+  return jsonResponse({ error: { message: text, type: code, code, status } }, status, out)
 }
 
 export function upstreamError(message, status = 0) {
@@ -84,15 +83,26 @@ export function abortSignal(signal, timeoutMs) {
 }
 
 /**
+ * 上游 403 是否明确封禁。封禁态下停止一切账户侧自动请求，只提示申诉/换合规账号，
+ * 不做任何绕过。
+ */
+export function isBanned(status, body) {
+  if (Number(status) !== 403) return false
+  return /banned|封禁|被封/.test(errorText(body).toLowerCase())
+}
+
+/**
  * 判断上游 401/403 是否明确表示登录失效。
- * 401 的纯模型错误不杀账号；401 提到鉴权才杀。403 只有明确登录文本才算。
+ * 用精确业务码/明确文案，不用泛化 token|key 正则——"model requires premium token"
+ * 是模型级错误，误判会杀掉整个账号（skill ���律 7）。
  */
 export function isLoginBroken(status, body) {
   const text = errorText(body).toLowerCase()
+  const code = String(body?.error?.code ?? body?.code ?? "").toLowerCase()
   if (Number(status) === 401) {
-    const authish = /token|key|session|login|登录/.test(text)
-    if (authish) return true
-    return !isModelUnserved(text)
+    if (isModelUnserved(text) || /premium|not[_ -]?allowed|no[_ -]?permission|无权|未开通/.test(text)) return false
+    if (["unauthenticated", "invalid_api_key", "session_expired", "sign_in_required", "invalid_token"].includes(code)) return true
+    return /invalid token|unauthenticated|not logged in|sign[_ ]?in required|session expired|登录已失效|未登录|请重新登录/.test(text)
   }
   if (Number(status) === 403) return /not_logged_in|login|session|csrf|登录|未登录/.test(text)
   return false

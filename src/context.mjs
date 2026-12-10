@@ -42,8 +42,12 @@ export function staticModels() {
       name: spec.name,
       api: { id: spec.id, url: BASE, npm: SDK },
       status: "active",
-      // 免费试用用完后按积分计费，不能标 free，否则路由会反复派发已扣积分的模型。
+      // 免费试用用完后按积分计费���不能标 free，否则路由会反复派发已扣积分的模型。
       free: false,
+      // 两处两种拼写都要给：config 静态用 tool_call，provider.models 用 toolcall。
+      // 少任何一个都会让工具调用被静默关闭。
+      tool_call: true,
+      toolcall: true,
       limit: { context: spec.context, output: spec.output },
       modalities: { input: spec.vision ? ["text", "image"] : ["text"], output: ["text"] },
       capabilities: {
@@ -52,7 +56,7 @@ export function staticModels() {
         toolcall: true,
         attachment: spec.vision,
         input: { text: true, image: spec.vision, audio: false, video: false, pdf: false },
-        output: { text: true },
+        output: { text: true, image: false, audio: false, video: false, pdf: false },
       },
       variants: { low: {}, medium: {}, high: {} },
     }

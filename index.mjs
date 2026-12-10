@@ -40,18 +40,22 @@ import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
 
 const PROVIDER_NAME = "Croli"
+// 动态目录缓存：成功回放 10 分钟、失败 30 秒内不再打上游（宿主每次展开列表都会问一次）。
+const catalogLock = createRefreshLock({ replayMs: 10 * 60_000 })
+const catalogFailAt = new Map()
 const ICON =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%230f766e'/%3E%3Ccircle cx='128' cy='128' r='72' fill='none' stroke='%23f0fdfa' stroke-width='20'/%3E%3Ccircle cx='128' cy='128' r='16' fill='%23f0fdfa'/%3E%3C/svg%3E"
 
 function makeAuthResult({ access, refresh, expires, metadata, uid }) {
+  // 铁律：凭据放顶层 key（不是 access），type:"success" 最后写防被展开覆盖。
   return {
-    type: "success",
-    access,
+    key: access,
     refresh: refresh || "",
     expires,
     accountId: resolveAccountLabel(metadata),
     uid,
     metadata,
+    type: "success",
   }
 }
 
@@ -180,7 +184,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       usageCache.read(usageKey, () =>
         withAccountSessionRecovery(auth, (current) => fetchCredits(current), { renew: renewFor }).then((r) => r.value),
       ),
-      option("invite", true) ? ensureInvite(auth).catch(() => null) : Promise.resolve(null),
+      option("invite", false) ? ensureInvite(auth).catch(() => null) : Promise.resolve(null),
     ])
 
     const windows = []
@@ -191,8 +195,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         windows.push(
           usageWindow({
             name: "今日免费额度",
-            used: Math.round((trial.used / trial.dailyLimit) * 10000) / 100,
-            amount: trial.used,
+            used: trial.used,
             limit: trial.dailyLimit,
             unit: "积分",
             resetsAt: trial.nextResetAt,
@@ -218,21 +221,24 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     }
     const reason = creditResult.reason
     const rejected = isAccountSessionRejected(reason)
-    const message = rejected
+    const banned = /banned|封禁|被封/i.test(String(reason?.message ?? ""))
+    const message = banned
+      ? "⛔ 账号已被上游封禁（403 User has been banned）：模型调用与账户侧自动化均已停止；积分仍在账户里。请通过 Croli 官方条款页联系邮箱申诉，或使用官方客户端与合规账号"
+      : rejected
       ? "账户会话已被上游拒绝；模型调用不受影响。重新导入一次可恢复积分与签到"
       : `${reason?.message ?? reason}；模型调用不受影响`
     if (windows.length > 0) {
       windows.push(usageWindow({ name: "提示", textOnly: true, display: message }))
-      return { plan: "Croli", windows, ...(actions ? { actions } : {}) }
+      return { plan: "Croli", windows, signIn: "kept", ...(actions ? { actions } : {}) }
     }
-    return { plan: "Croli", windows: [], error: message, ...(actions ? { actions } : {}) }
+    return { plan: "Croli", windows: [], error: message, signIn: "kept", ...(actions ? { actions } : {}) }
   }
 
   const doCheckin = async (auth, { manual = false } = {}) => {
     if (!accountJwtOf(auth)) {
       return { outcome: "ineligible", message: "纯 API Key 没有签到凭证；请用「从本机 Croli 客户端导入」或浏览器登录" }
     }
-    if (!manual && !option("autoCheckin", true)) {
+    if (!manual && !option("autoCheckin", false)) {
       return { outcome: "inactive", message: "自动签到已关闭" }
     }
     const key = uidOf(auth)
@@ -240,18 +246,8 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       try {
         const result = await withAccountSessionRecovery(auth, (current) => checkinToday(current), { renew: renewFor }).then((r) => r.value)
         usageCache.clear(key)
-        // 每日首聊任务：用账户凭证上报事件，服务端自动发放。
-        if (option("autoCheckin", true)) {
-          try {
-            const chat = await recordDailyConversation(auth, "croli-checkin")
-            if (chat?.status === "claimed" && chat.credit > 0) {
-              result.message = `${result.message} · 每日首次对话 +${chat.credit}`
-            }
-          } catch {
-            // 首聊任务失败不影响签到结果。
-          }
-        }
-        if (option("invite", true)) {
+        // 合规：不再在无真实对话时合成首聊事件结算（Croli 条款 §4.2.3(4)(9) 禁自动化刷量）。
+        if (option("invite", false)) {
           try {
             const invite = await ensureInvite(auth)
             result.message = `${result.message} · 邀请链接：${invite.url}`
@@ -269,14 +265,14 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   const authHook = {
     provider: PROVIDER,
     icon: ICON,
-    maxConcurrency: 4,
+    maxConcurrency: 2,
     refreshLead: 6 * 3600_000,
     options: [
       {
         key: "autoCheckin",
-        label: "自动签到与每日任务",
-        description: "每天自动签到，签到后结算每日首聊任务；不伪造对话。",
-        default: true,
+        label: "自动签���（opt-in，默认关）",
+        description: "每天自动签到。Croli 条款禁止机器人自动化，开启有封号风险；签到后不再合成首聊结算，首聊上报仅随真实对话且每天至多一次。",
+        default: false,
         placement: "top",
       },
       {
@@ -288,9 +284,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       },
       {
         key: "invite",
-        label: "显示邀请链接",
-        description: "在额度卡片里显示当前账号的邀请链接与完成人数。",
-        default: true,
+        label: "显示邀请链接（opt-in，默认关）",
+        description: "在额度卡片里显示当前账号的邀请链接与完成人数；开启后每 10 分钟至多读取一次。",
+        default: false,
         placement: "top",
       },
     ],
@@ -322,7 +318,8 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       },
     ],
     async refresh(auth) {
-      if (!auth || auth.type === "api" || !auth.refresh) return undefined
+      // 落库可能是 type:"api" 且带 refresh（可移除形状），不能按 type 跳过续期。
+      if (!auth?.refresh) return undefined
       return renewFor(auth)
     },
     async loader(getAuth) {
@@ -336,7 +333,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         async fetch(fetchInput, init) {
           const fresh = await getAuth()
           const response = await forwardRequest(fetchInput, init, fresh, { includeUsage: option("includeUsage", true) })
-          if (!option("autoCheckin", true) || !fresh?.metadata?.croliAccessToken) return response
+          if (!option("autoCheckin", false) || !fresh?.metadata?.croliAccessToken) return response
           let model = ""
           try {
             model = String(JSON.parse(init?.body || "{}")?.model || "")
@@ -386,8 +383,12 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       async models(provider, { auth } = {}) {
         const fallback = staticModels()
         if (!gatewayKeyOf(auth)) return fallback
+        const ck = uidOf(auth) || "anon"
+        const failedAt = catalogFailAt.get(ck)
+        if (failedAt && Date.now() - failedAt < 30_000) return fallback
         try {
-          const live = await fetchLiveModels(auth, {})
+          const live = await catalogLock.run(ck, () => fetchLiveModels(auth, {}))
+          catalogFailAt.delete(ck)
           const out = {}
           for (const model of live) out[model.id] = { ...fallback[model.id], ...model }
           return Object.keys(out).length > 0 ? out : fallback
@@ -395,6 +396,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           if (error?.status === 401) {
             throw Object.assign(new Error("Croli 网关 API Key 已失效，请重新导入或更换"), { signIn: "expired" })
           }
+          catalogFailAt.set(ck, Date.now())
           // 目录失败：交回静态表（宿主会保留已列出的模型）。
           return fallback
         }

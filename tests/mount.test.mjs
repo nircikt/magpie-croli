@@ -42,8 +42,9 @@ test("cardActions 为 true 时才给签到按钮", async () => {
 test("选项默认值与实时读取一致", async () => {
   const plugin = await entry.CroliPlusPlugin({ magpie: { option: () => undefined } }, {})
   const options = plugin.auth.options
-  assert.ok(options.some((o) => o.key === "autoCheckin" && o.default === true && o.placement === "top"))
+  assert.ok(options.some((o) => o.key === "autoCheckin" && o.default === false && o.placement === "top"))
   assert.ok(options.some((o) => o.key === "includeUsage" && o.default === true))
+  assert.ok(options.some((o) => o.key === "invite" && o.default === false))
 })
 
 test("provider.models 没有凭据时回退静态表", async () => {

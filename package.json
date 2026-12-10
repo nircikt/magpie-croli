@@ -1,6 +1,6 @@
 {
   "name": "magpie-croli-plus",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Croli provider for magpie: gateway passthrough with device signing, desktop sign-in import, browser OAuth, credits, daily check-in and daily-task settlement, invite links.",
   "type": "module",
   "main": "./index.mjs",
@@ -36,15 +36,24 @@
   "magpie": {
     "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%230f766e'/%3E%3Ccircle cx='128' cy='128' r='72' fill='none' stroke='%23f0fdfa' stroke-width='20'/%3E%3Ccircle cx='128' cy='128' r='16' fill='%23f0fdfa'/%3E%3C/svg%3E",
     "name": "Croli 积分工作台 Croli Credits Studio",
-    "maxConcurrency": 4,
+    "maxConcurrency": 2,
     "options": {
-      "autoCheckin": true,
-      "includeUsage": true
+      "autoCheckin": false,
+      "includeUsage": true,
+      "invite": false
+    },
+    "providers": {
+      "croli": {
+        "id": "croli",
+        "name": "Croli",
+        "website": "https://www.croli.net"
+      }
     }
   },
   "optionsExample": {
-    "_说明": "autoCheckin：每天自动签到并结算每日首聊任务（默认开）。includeUsage：流式请求回传 token 用量（默认开）。两者都可在插件设置里实时切换。",
-    "autoCheckin": true,
-    "includeUsage": true
+    "_说明": "autoCheckin：每天自动签到（opt-in 默认关；Croli 条款禁机器人自动化，开启有封号风险；不再合成首聊结算）。includeUsage：流式请求回传 token 用量（默认开）。invite：额度卡片显示邀请链接（opt-in 默认关）。三者都可在插件设置里实时切换。",
+    "autoCheckin": false,
+    "includeUsage": true,
+    "invite": false
   }
 }

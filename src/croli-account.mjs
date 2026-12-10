@@ -2,11 +2,15 @@
 //
 // 秘密只存在 magpie 的凭证对象里；邀请缓存只保存可公开的 code / URL / 统计。
 // 所有账户接口都走 Clerk JWT（metadata.croliAccessToken），与模型调用的 csk_ 分开。
+//
+// 合规护栏（0.1.1-compliance）：封禁熔断 / 429·5xx 指数退避 / 每日首聊本地日上限 /
+// 邀请 TTL 缓存。只做「减请求、明状态、止损」，不绕过任何上游判定、不伪造身份。
 
 import { refreshOAuthToken } from "./oauth.mjs"
 import { persistDesktopAuth } from "./desktop-import.mjs"
 import { accountJwtOf, fingerprint } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
+import { assertGuardAllowed, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess } from "./guard.mjs"
 import { exchangeRelayKey } from "./croli.mjs"
 import { readInviteCache, writeInviteCache } from "./invite.mjs"
 
@@ -83,6 +87,25 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
   return data
 }
 
+// 护栏状态与网关共用 src/guard.mjs：一个 Croli 账号在任一路径被封/被限流，
+// 两条路径立刻同时停；其他账号完全不受影响。
+export function accountGuardState(auth) {
+  return guardState(auth)
+}
+
+/** 账户接口统一入口：先过护栏，成功清零退避，失败记封禁/退避。 */
+async function accountRequest(auth, url, opts = {}) {
+  assertGuardAllowed(auth, { kind: opts?.method && opts.method !== "GET" ? "write" : "read" })
+  try {
+    const data = await requestJson(url, opts)
+    noteGuardSuccess(auth)
+    return data
+  } catch (error) {
+    noteGuardFailure(auth, error)
+    throw error
+  }
+}
+
 /** 账户接口 401 是否「会话被上游拒绝」。 */
 export function isAccountSessionRejected(error) {
   if (!error) return false
@@ -130,7 +153,7 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   }
 
   return {
-    access: relay.key,
+    key: relay.key,
     refresh: token.refreshToken,
     expires,
     metadata: {
@@ -145,7 +168,7 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
 export async function fetchOpsHome(auth, { fetchImpl = fetch } = {}) {
   const jwt = accountJwt(auth)
   if (!jwt) throw fail("纯 API Key 没有账户任务凭证；请重新一次性导入", 401, CODES.signInRequired)
-  return requestJson(OPS_HOME_URL, { key: jwt, fetchImpl })
+  return accountRequest(auth, OPS_HOME_URL, { key: jwt, fetchImpl })
 }
 
 /**
@@ -188,7 +211,7 @@ export async function checkinToday(auth, { fetchImpl = fetch } = {}) {
   if (taskDone(task)) {
     return { outcome: "done", credit: 0, streak: task.streak ?? undefined, message: `今日已签到 · 连续 ${task?.streak?.current ?? 0} 天` }
   }
-  const result = await requestJson(OPS_CHECKIN_URL, {
+  const result = await accountRequest(auth, OPS_CHECKIN_URL, {
     method: "POST",
     key: accountJwt(auth),
     body: { taskId: task.id },
@@ -207,15 +230,27 @@ export async function checkinToday(auth, { fetchImpl = fetch } = {}) {
   }
 }
 
-/** 真实对话完成后上报每日首聊任务，并尝试领奖。 */
+/**
+ * 真实对话完成后上报每日首聊任务，并尝试领奖。
+ * 合规护栏：每账号每天最多走一次完整上报链；已完成当天不再发任何请求；
+ * 封禁/冷却态直接本地返回，不打上游。
+ */
 export async function recordDailyConversation(auth, model, { fetchImpl = fetch } = {}) {
+  const g = guardOf(auth)
+  const today = localDayKey()
+  if (g.chatDay === today && g.chatDone) return { ok: true, status: "done", credit: 0 }
+  if (g.banned || Date.now() < g.cooldownUntil) return { ok: false, status: "guarded" }
   const home = await fetchOpsHome(auth, { fetchImpl })
   const task = findTask(home, "daily-first-chat")
   if (!task) return { ok: false, status: "ineligible" }
-  if (taskDone(task)) return { ok: true, status: "done", credit: 0 }
+  if (taskDone(task)) {
+    g.chatDay = today
+    g.chatDone = true
+    return { ok: true, status: "done", credit: 0 }
+  }
   const identity = String(auth?.metadata?.userId || auth?.uid || auth?.access || auth?.key || "account")
   const eventId = `magpie-croli-plus-${fingerprint(identity)}-${task.periodKey}`
-  await requestJson(OPS_EVENTS_URL, {
+  await accountRequest(auth, OPS_EVENTS_URL, {
     method: "POST",
     key: accountJwt(auth),
     body: {
@@ -228,7 +263,7 @@ export async function recordDailyConversation(auth, model, { fetchImpl = fetch }
   let after = await fetchOpsHome(auth, { fetchImpl })
   let current = findTask(after, "daily-first-chat")
   if (!taskDone(current) && current?.status === "claimable") {
-    await requestJson(`${CREDITS_BASE}/v1/ops/tasks/${current.id}/claim`, {
+    await accountRequest(auth, `${CREDITS_BASE}/v1/ops/tasks/${current.id}/claim`, {
       method: "POST",
       key: accountJwt(auth),
       body: { milestoneIndex: 0, periodKey: current.periodKey },
@@ -237,18 +272,23 @@ export async function recordDailyConversation(auth, model, { fetchImpl = fetch }
     after = await fetchOpsHome(auth, { fetchImpl })
     current = findTask(after, "daily-first-chat")
   }
-  return taskDone(current)
-    ? { ok: true, status: "claimed", credit: rewardOf(current) }
-    : { ok: true, status: "reported", credit: 0 }
+  if (taskDone(current)) {
+    g.chatDay = today
+    g.chatDone = true
+    return { ok: true, status: "claimed", credit: rewardOf(current) }
+  }
+  return { ok: true, status: "reported", credit: 0 }
 }
 
-/** 读当前账号的邀请码与邀请统计；结果写缓存，失败回退缓存。 */
+/** 读当前账号的邀请码与邀请统计；结果写缓存，失败回退缓存；成功结果 10 分钟 TTL。 */
 export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
   const uid = String(auth?.metadata?.userId || auth?.uid || "")
+  const g = guardOf(auth)
+  if (g.inviteRecord && Date.now() - g.inviteAt < 10 * 60_000) return g.inviteRecord
   const cached = uid ? readInviteCache(uid) : null
   try {
-    const data = await requestJson(INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl })
-    const stats = await requestJson(INVITE_LIST_URL, { key: accountJwt(auth), fetchImpl }).catch(() => null)
+    const data = await accountRequest(auth, INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl })
+    const stats = await accountRequest(auth, INVITE_LIST_URL, { key: accountJwt(auth), fetchImpl }).catch(() => null)
     const code = String(data?.code ?? data?.inviteCode ?? "").trim()
     if (!/^[A-Za-z0-9_-]{4,128}$/.test(code)) throw new Error("邀请码形状无效")
     const record = writeInviteCache(uid, {
@@ -258,8 +298,10 @@ export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
       completedCount: stats?.completedCount ?? stats?.totalCount,
       totalRewardCredits: stats?.totalRewardCredits,
     })
-    if (record) return record
-    return { code, url: `https://www.croli.net/invite/?code=${code}`, completedCount: 0 }
+    const out = record || { code, url: `https://www.croli.net/invite/?code=${code}`, completedCount: 0 }
+    g.inviteAt = Date.now()
+    g.inviteRecord = out
+    return out
   } catch (error) {
     if (cached) return cached
     throw error

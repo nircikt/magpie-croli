@@ -7,9 +7,10 @@ import { createHash } from "node:crypto"
 
 export function rawCredentialOf(auth) {
   if (!auth) return ""
-  if (typeof auth.access === "string" && auth.access.trim()) return auth.access.trim()
+  // 顶层 key 优先（宿主可移除形状）；access 只作老记录兼容兜底。
+  // 顺序不能反：续期把新 Key 写进 key 后，若仍优先读 access 会一直用旧 Key。
   if (typeof auth.key === "string" && auth.key.trim()) return auth.key.trim()
-  if (auth.type === "api" && typeof auth.key === "string") return auth.key.trim()
+  if (typeof auth.access === "string" && auth.access.trim()) return auth.access.trim()
   return ""
 }
 
