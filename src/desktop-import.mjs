@@ -8,8 +8,13 @@
 // 只读不删；轮换写回时保留文件里的其它字段。
 
 import { readFile, rename, rm, writeFile } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
 import { homedir } from "node:os"
 import { join } from "node:path"
+
+// 0.1.11：tmp 名仅含 pid 时，同进程并发 persist（跨实例续期/闸门窗口）会互踩同一 tmp，
+// 写入交错后 rename 把撕裂内容落到 auth.json，且多数调用仍返回 true。每次调用唯一后缀。
+let tmpSeq = 0
 
 export function defaultCroliAuthFiles(env = process.env, platform = process.platform) {
   if (env.CROLI_AUTH_FILE) return [env.CROLI_AUTH_FILE]
@@ -59,7 +64,7 @@ export async function persistDesktopAuth({ accessToken, refreshToken, expiresAt 
     ...(refreshToken ? { refresh_token: refreshToken } : {}),
     ...(expiresAt ? { expires_at: expiresAt } : {}),
   }
-  const tmp = `${found.source}.${process.pid}.tmp`
+  const tmp = `${found.source}.${process.pid}.${Date.now()}.${tmpSeq++}.${randomBytes(4).toString("hex")}.tmp`
   try {
     await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
     await rename(tmp, found.source)

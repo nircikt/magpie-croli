@@ -78,7 +78,12 @@ export function writeInviteCache(uid, value) {
     updatedAt: Date.now(),
   }
   // 0.1.8：测试/探针进程不写真实缓存（与 guard 同款门控）。
-  if (process.env.NODE_TEST_CONTEXT) return record
+  // 0.1.11：test-mode 也返回含 url 的同形状记录——否则额度卡邀请窗口无 display、签到文案「邀请链接：undefined」。
+  if (process.env.NODE_TEST_CONTEXT) {
+    let url = ""
+    try { url = buildInviteUrl(record.code) } catch {}
+    return { ...record, url }
+  }
   writeJson(inviteCacheFile(uid), record)
   return readInviteCache(uid)
 }

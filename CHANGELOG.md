@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.11 — 第十轮自检：并发写回撕裂、fetchJson 超时/鉴权分类、大帧看门狗残留、浏览器登录无 sub
+
+- **并发 persistDesktopAuth 撕裂 auth.json（🔴）**：`tmp` 名仅含 `process.pid`，同进程跨实例续期/闸门窗口并发写互踩同一 tmp，写入交错后 rename 把撕裂内容落到客户端 `auth.json`，且多数调用仍返回 true（探针 12 轮 9 轮坏 JSON）。现 tmp 后缀加模块级自增计数＋`Date.now()`＋`randomBytes(4)`，每次调用唯一；失败仍 rm 清理。
+- **accountLabelOf 非字符串 name 短路回退链**：`md.name || md.nickname || md.username` 先取第一个 truthy 再判类型，`name:42/true/{}` 直接返回 "" 不回退。现取第一个「非空字符串」候选（标识符型 name 仍按原语义判空）。
+- **fetchJson body 掐断当成功（🔴）**：0.1.10 只修了 `requestJson`，`fetchJson` 的 signal 仍只给 fetch、`readBody` 不带 signal → 200 头到达后 body 挂死/被掐断归一 {}，下游误报 404 model_not_found（导入失败文案误导）/502 形状错而非 504 超时。现 fetch 与 readBody 共用同一超时 signal，中断抛 504 upstream_timeout；`fetchCredits` 增可选 `timeoutMs` 透传。
+- **200 信封鉴权文案分类漏洞（会话自愈失守）**：`fetchJson` 正则漏 `invalid_token`（token 在前），两路径中文只认「登录态」不认「登录已失效/未登录/请重新登录」→ 鉴权错误被包成 502，`isAccountSessionRejected=false` 不续期。现两处正则统一补 `invalid_token`/`invalid_api_key` 与中文登录失效措辞，与 `isLoginBroken` 白名单口径对齐。
+- **单条超大 data 帧误杀健康流（看门狗残留）**：0.1.10 修了「缓冲里已完整的 >1MB 帧」，但单行跨 chunk（传输 > idleMs）或单行 >1MB 被 cap 丢掉 `data:` 前缀状态时，完整行迟迟不到齐 → 误判空闲。现维护 `dataInProgress` 标志（cap 丢弃缓冲但 sticky 保留），data 行字节持续到达即续期；keepalive 注释/非 data 行仍不续期，1MB 内存上限不变。
+- **浏览器登录接受无 sub 会话 JWT（🔴）**：第九轮「无 sub 拒绝」只落在桌面导入 `importDesktopKey`，姊妹路径 `importSessionFromToken` 漏修 → 造出缺 userId 的死凭据，到期 `refreshAccount` 硬拒无法自愈。现换 Key 前先拒绝（401 session_expired），与桌面导入对齐。
+- **invite test-mode 丢 url（测试保真）**：`NODE_TEST_CONTEXT` 门控只跳持久化却顺带改了返回形状（无 url）→ 额度卡邀请窗口无 display、签到文案「邀请链接：undefined」。现 test-mode 返回含 url 的同形状记录。
+- **额度卡邀请链无会话自愈**：`authUsage` 的 invite 与 credits 并行、invite 用原始 auth，会话过期且无磁盘缓存时邀请窗口静默消失（`doCheckin` 0.1.8 已修同款）。现邀请链改用 credits 自愈后的凭据。
+- **quota 纯日期串/字符串 epoch 口径**：`toIso` 对 `YYYY-MM-DD` 按 ECMA 规范走 UTC 午夜（+08 区偏 8h），违背「无 zone 按本地」意图；字符串 epoch `"1760000000"` 形状必抛而数字接受。现纯日期串补 `T00:00:00` 按本地零点解析，纯数字串与数字同口径。
+- **测试/自检**：新增 round11 共 11 用例（并发写回/跨账号拒写、accountLabel 回退、fetchJson body 挂死 504、invalid_token/中文鉴权两路径、4MB 单帧跨 chunk 存活＋keepalive 对照、浏览器无 sub 拒绝、invite url、quota 日期/epoch），总计 154/154 通过；`scripts/check.mjs` 回归扩到 round6-round11。
+
 ## 0.1.10 — 第九轮自检：看门狗回拨/大帧、凭据轮换丢失、首聊误报、宿主 fetch 接线
 
 - **SSE 空闲看门狗时钟回拨洞（🔴）**：`watchSseIdle` 用 `idleMs-(Date.now()-lastDataAt)` 算剩余，回拨后 lastDataAt 落在未来 → 剩余被抬高，半死流远超 idleMs 仍占并发槽。现 `now<lastDataAt` 时重置 lastDataAt=now（与全插件回拨闸门一致）。探针：回拨 -10s 修复前永不触发，修复后 327ms 精确触发。

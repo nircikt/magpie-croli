@@ -88,13 +88,16 @@ export function vendorErrorOf(data) {
 }
 
 async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, method = "GET", body, extraHeaders = {} } = {}) {
+  // 0.1.11：fetch 与 readBody 共用同一超时 signal——否则 200 响应头到达后 body 挂死/被掐断，
+  // readBody 不知 signal 把中断吞成 {}，下游误报 404 model_not_found / 502 形状错而非 504 超时。
+  const signal = AbortSignal.timeout(timeoutMs)
   let response
   try {
     response = await fetchImpl(url, {
       method,
       headers: { ...authHeaders(key, body !== undefined), ...extraHeaders },
       ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       redirect: "error",
     })
   } catch (error) {
@@ -105,7 +108,17 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
       timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
     )
   }
-  const data = await readBody(response)
+  let data
+  try {
+    data = await readBody(response, { signal })
+  } catch (error) {
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError" || signal.aborted
+    throw fail(
+      `Croli 接口${timeout ? "超时" : "网络错误"}：${error?.message ?? error}`,
+      timeout ? 504 : 503,
+      timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
+    )
+  }
   if (!response.ok) {
     const message = errorText(data) || `Croli 接口返回 HTTP ${response.status}`
     throw fail(message, response.status, data?.error?.code || data?.code || (response.status === 401 ? CODES.sessionExpired : CODES.upstreamError))
@@ -116,7 +129,8 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
   if (vendor) {
     const text = `${vendor.message}`
     // 鉴权/封禁类映射回真实语义，让 withAccountSessionRecovery / guard banned 能识别。
-    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|登录态|token.*(invalid|expired)/i.test(text)) {
+    // 0.1.11：补 invalid_token（token 在前）与中文登录失效措辞，与 isLoginBroken 白名单口径对齐。
+    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
       throw fail(text, 401, CODES.sessionExpired)
     }
     if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
@@ -212,7 +226,7 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
 }
 
 /** 积分余额 + 今日免费额度。 */
-export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now } = {}) {
+export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now, timeoutMs } = {}) {
   assertGuardAllowed(auth, { kind: "read" })
   const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
   const jwt = cleanSecret(metadata.croliAccessToken)
@@ -221,7 +235,7 @@ export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now } =
   if (Number.isFinite(expiresAt) && expiresAt <= now()) {
     throw fail("额度查询会话已过期；保存的 API Key 仍可继续调用", 401, CODES.sessionExpired)
   }
-  const data = await fetchJson(CREDITS_BALANCE, { key: jwt, fetchImpl })
+  const data = await fetchJson(CREDITS_BALANCE, { key: jwt, fetchImpl, ...(timeoutMs ? { timeoutMs } : {}) })
   const balance = Number(data.balance)
   if (!Number.isFinite(balance)) throw fail("额度接口缺少有效 balance", 502, CODES.upstreamError)
   const trial = data.trial && typeof data.trial === "object" ? data.trial : null
@@ -266,6 +280,9 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
   const encoder = new TextEncoder()
   let lastDataAt = Date.now()
   let pending = ""
+  // 0.1.11：当前未完整行是否为 data 行（含被 1MB cap 丢弃缓冲的超大 data 行）。
+  // 单条大帧跨 chunk / 单行传输 > idleMs 时，完整行迟迟不到齐，旧实现只认完整行续期 → 误杀健康流。
+  let dataInProgress = false
   let closed = false
   let ctrlRef = null
   const detach = () => hostSignal?.removeEventListener("abort", onHostAbort)
@@ -285,12 +302,16 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
     while ((idx = pending.indexOf("\n")) >= 0) {
       const line = pending.slice(0, idx).replace(/\r$/, "")
       pending = pending.slice(idx + 1)
+      dataInProgress = false // 完成一行，剩余 pending 是新行的开头
       if (!line.startsWith("data:")) continue
       const payload = line.slice(5).trim()
       if (payload && payload !== "[DONE]") lastDataAt = Date.now()
     }
+    // 剩余 partial 若以 data: 开头 → data 行进行中（字节持续到达即续期，见 pull）。
+    if (pending.startsWith("data:")) dataInProgress = true
     // 0.1.10：先消费完整行（续期 lastDataAt）再对剩余 partial 限 1MB——
     // 旧实现先清空再扫描，>1MB 的完整 data 帧被整体丢弃，健康大帧流被误判空闲断流。
+    // 0.1.11：cap 丢弃缓冲但保留 dataInProgress 标志（sticky 到该行换行完成），超大 data 行不误杀。
     if (pending.length > 1_048_576) pending = ""
   }
   const idleEnd = (controller, readError = false) => {
@@ -351,7 +372,11 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
         return
       }
       controller.enqueue(chunk.value)
-      noteLines(decoder.decode(chunk.value, { stream: true }))
+      const text = decoder.decode(chunk.value, { stream: true })
+      // 0.1.11：data 行进行中且字节持续到达 → 续期空闲预算（单条大帧跨 chunk 不误杀；
+      // keepalive 注释行 / 非 data 行不续期，维持 0.1.7 起的语义）。
+      if (dataInProgress && text.length > 0) lastDataAt = Date.now()
+      noteLines(text)
     },
     cancel() {
       closed = true

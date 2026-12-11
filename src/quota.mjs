@@ -26,8 +26,12 @@ function toIso(value) {
     return new Date(ms).toISOString()
   }
   const text = String(value)
+  // 0.1.11：字符串 epoch（如 "1760000000"）与数字口径一致，不再形状必抛丢窗口。
+  if (/^\d+$/.test(text)) return toIso(Number(text))
   // 带 Z / 偏移的直接用；无 zone 的按当前本地时区解释后转 ISO（避免 miss 8 小时）。
-  const parsed = Date.parse(text)
+  // 0.1.11：纯日期串（YYYY-MM-DD）按 ECMA 规范走 UTC 午夜，违背上面「无 zone 按本地」的
+  // 意图（+08 区偏差 8h）——补 T00:00:00 让其按本地零点解析。
+  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text)
   if (!Number.isFinite(parsed)) throw new QuotaShapeError(`额度窗口时间无法解析：${text}`)
   return new Date(parsed).toISOString()
 }

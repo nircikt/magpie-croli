@@ -39,6 +39,7 @@ import { accountJwtOf, credentialKindOf, fingerprint, uidOf } from "./src/creden
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
+import { CODES } from "./src/http.mjs"
 
 const PROVIDER_NAME = "croli"
 // 动态目录缓存：成功回放 10 分钟、失败 30 秒内不再打上游（宿主每次展开列表都会问一次）。
@@ -233,6 +234,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   const importSessionFromToken = async (token) => {
     const { accessToken, refreshToken, expiresIn, payload } = token
     const userId = String(payload?.sub ?? "")
+    // 0.1.11：与桌面导入对齐——无 sub 的会话 JWT 造出的凭据缺 userId，refreshAccount 会硬拒，
+    // 到期即死且无法自愈。换 Key 前先拒绝，让用户重新登录。
+    if (!userId) throw Object.assign(new Error("Croli 登录态缺少账号标识（JWT sub），请重新登录"), { status: 401, code: CODES.sessionExpired })
     const expires = Date.now() + expiresIn * 1000
     const exchanged = await exchangeRelayKeyWith(accessToken)
     return {
@@ -274,12 +278,27 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   const authUsage = async (auth) => {
     const usageKey = uidOf(auth)
     const actions = cardActions ? [{ id: "checkin-now", label: "立即签到" }] : undefined
-    const [creditResult, inviteResult] = await Promise.allSettled([
-      usageCache.read(usageKey, () =>
-        withAccountSessionRecovery(auth, (current) => fetchCredits(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => r.value),
-      ),
-      option("invite", false) ? ensureInvite(auth, { fetchImpl: hostFetch }).catch(() => null) : Promise.resolve(null),
-    ])
+    // 0.1.11：邀请链改用 credits 自愈后的凭据（doCheckin 0.1.8 同款）——
+    // 旧并行结构 invite 用原始 auth：会话过期且无磁盘缓存时邀请窗口静默消失。
+    let recoveredAuth = null
+    let creditResult
+    try {
+      const value = await usageCache.read(usageKey, () =>
+        withAccountSessionRecovery(auth, (current) => fetchCredits(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => {
+          recoveredAuth = r.auth ?? null
+          return r.value
+        }),
+      )
+      creditResult = { status: "fulfilled", value }
+    } catch (reason) {
+      creditResult = { status: "rejected", reason }
+    }
+    const inviteResult = await (option("invite", false)
+      ? ensureInvite(recoveredAuth ?? auth, { fetchImpl: hostFetch }).then(
+          (value) => ({ status: "fulfilled", value }),
+          () => ({ status: "fulfilled", value: null }),
+        )
+      : Promise.resolve({ status: "fulfilled", value: null }))
 
     const windows = []
     if (creditResult.status === "fulfilled") {

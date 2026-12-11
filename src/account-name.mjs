@@ -24,8 +24,10 @@ export function accountLabelOf(metadata) {
   if (phone) return phone
   const email = String(md.email || "").trim()
   if (email && email.includes("@")) return email
-  const raw = md.name || md.nickname || md.username || ""
-  const name = typeof raw === "string" ? raw.trim() : ""
+  // 0.1.11：类型守卫须在回退链内——truthy 非字符串 name（42/true/{}）会短路 || 链，
+  // 使 nickname/username 永不生效。取第一个「非空字符串」候选。
+  const raw = [md.name, md.nickname, md.username].find((v) => typeof v === "string" && v.trim()) ?? ""
+  const name = raw.trim()
   if (name && !looksLikeIdentifier(name)) return name.slice(0, 40)
   return ""
 }

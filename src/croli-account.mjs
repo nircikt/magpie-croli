@@ -86,7 +86,8 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
   const vendor = vendorErrorOf(data)
   if (vendor) {
     const text = String(vendor.message)
-    if (/unauthenticated|session.?expired|invalid[_ -]?token|登录态/i.test(text)) {
+    // 0.1.11：与 fetchJson 同口径——补中文登录失效措辞与 invalid_api_key，200 信封鉴权错误可自愈。
+    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
       throw fail(text, 401, CODES.sessionExpired, { data })
     }
     if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
