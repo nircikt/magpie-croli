@@ -189,8 +189,10 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
   const found = await readDesktopAuth({ authFile, env, platform })
   if (!found) throw fail("没有读到 Croli 登录态：auth.json 不存在（请先安装并登录 Croli 官方客户端）", 401, CODES.signInRequired)
   const document = found.document
-  const exchanged = await exchangeRelayKey(document.access_token, { fetchImpl })
   const payload = jwtPayload(String(document.access_token ?? ""))
+  // 0.1.10：无 sub 的 JWT 无法建立账号身份（uid/guard/续期全失守），导入即拒绝，不埋「首续期丢 token」雷。
+  if (!payload.sub) throw fail("Croli 登录态缺少账号标识（JWT sub），请重新登录官方客户端后再导入", 401, CODES.sessionExpired)
+  const exchanged = await exchangeRelayKey(document.access_token, { fetchImpl })
   const rawExp = Number(document.expires_at) > 0 ? Number(document.expires_at) * 1000 : Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0
   // 0.1.8：巨数/垃圾 expires_at 会让 toISOString 抛 RangeError 毁掉整次导入；超 Date 上限归 0 走兜底。
   const expiresAt = Number.isFinite(rawExp) && rawExp > 0 && rawExp <= 8.64e15 ? rawExp : 0
@@ -279,8 +281,6 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
   if (hostSignal && !hostSignal.aborted) hostSignal.addEventListener("abort", onHostAbort, { once: true })
   const noteLines = (text) => {
     pending += text
-    // H2：畸形上游持续无换行字节流时 pending 无界增长；超 1MB 按空闲断流。
-    if (pending.length > 1_048_576) pending = ""
     let idx
     while ((idx = pending.indexOf("\n")) >= 0) {
       const line = pending.slice(0, idx).replace(/\r$/, "")
@@ -289,6 +289,9 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
       const payload = line.slice(5).trim()
       if (payload && payload !== "[DONE]") lastDataAt = Date.now()
     }
+    // 0.1.10：先消费完整行（续期 lastDataAt）再对剩余 partial 限 1MB——
+    // 旧实现先清空再扫描，>1MB 的完整 data 帧被整体丢弃，健康大帧流被误判空闲断流。
+    if (pending.length > 1_048_576) pending = ""
   }
   const idleEnd = (controller, readError = false) => {
     if (closed) return
@@ -318,7 +321,11 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
     },
     async pull(controller) {
       if (closed) return
-      const remaining = idleMs - (Date.now() - lastDataAt)
+      // 0.1.10：时钟回拨时 lastDataAt 落在未来，remaining 会被撑大到回拨量，
+      // 半死流远超 idleMs 仍不断（实测回拨 10s → 看门狗 10s 不触发）。回拨即重置空闲预算。
+      const now = Date.now()
+      if (now < lastDataAt) lastDataAt = now
+      const remaining = idleMs - (now - lastDataAt)
       if (remaining <= 0) return idleEnd(controller)
       let timer
       let chunk
@@ -392,6 +399,9 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   if (typeof body === "string") {
     body = rewriteJsonBody(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage] : [])])
   }
+  // 0.1.10：GET/HEAD 的 Request 无 body 时 clone().text() 给 ""，原样传 fetch 会被
+  // undici/Bun 拒（GET/HEAD cannot have body）→ 503。空串 body 归一 undefined。
+  if (body === "") body = undefined
 
   const method = init?.method ?? request?.method ?? "POST"
   try {
@@ -494,24 +504,30 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       let wantsStream = false
       try { wantsStream = JSON.parse(String(body ?? "{}"))?.stream === true } catch {}
       if (wantsStream && data && typeof data === "object" && Array.isArray(data.choices)) {
-        const chunk = (delta, finishReason = null) => `data: ${JSON.stringify({
+        // 0.1.10：按 choice.index 写帧（n>1 不再合并/覆盖 finish_reason）；保留 reasoning_content。
+        const chunk = (delta, finishReason = null, index = 0) => `data: ${JSON.stringify({
           id: data.id,
           object: "chat.completion.chunk",
           created: data.created,
           model: data.model,
-          choices: [{ index: 0, delta, finish_reason: finishReason, logprobs: null }],
+          choices: [{ index, delta, finish_reason: finishReason, logprobs: null }],
         })}\n\n`
-        let sse = chunk({ role: "assistant" })
-        for (const choice of data.choices) {
+        let sse = ""
+        data.choices.forEach((choice, i) => {
+          const index = choice?.index ?? i
           const msg = choice?.message ?? {}
-          const delta = { ...(msg.content != null ? { content: msg.content } : {}) }
+          sse += chunk({ role: "assistant" }, null, index)
+          const delta = {
+            ...(msg.content != null ? { content: msg.content } : {}),
+            ...(msg.reasoning_content != null ? { reasoning_content: msg.reasoning_content } : {}),
+          }
           // 流式工具调用靠 index 累积分片；补全 index 再塞进 delta。
           if (Array.isArray(msg.tool_calls)) {
-            delta.tool_calls = msg.tool_calls.map((tc, i) => ({ index: tc?.index ?? i, ...tc }))
+            delta.tool_calls = msg.tool_calls.map((tc, j) => ({ index: tc?.index ?? j, ...tc }))
           }
-          if (Object.keys(delta).length) sse += chunk(delta)
-          sse += chunk({}, choice?.finish_reason ?? "stop")
-        }
+          if (Object.keys(delta).length) sse += chunk(delta, null, index)
+          sse += chunk({}, choice?.finish_reason ?? "stop", index)
+        })
         if (data.usage) sse += `data: ${JSON.stringify({ id: data.id, object: "chat.completion.chunk", created: data.created, model: data.model, choices: [], usage: data.usage })}\n\n`
         sse += "data: [DONE]\n\n"
         const headers = new Headers(response.headers)

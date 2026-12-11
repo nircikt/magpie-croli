@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.10 — 第九轮自检：看门狗回拨/大帧、凭据轮换丢失、首聊误报、宿主 fetch 接线
+
+- **SSE 空闲看门狗时钟回拨洞（🔴）**：`watchSseIdle` 用 `idleMs-(Date.now()-lastDataAt)` 算剩余，回拨后 lastDataAt 落在未来 → 剩余被抬高，半死流远超 idleMs 仍占并发槽。现 `now<lastDataAt` 时重置 lastDataAt=now（与全插件回拨闸门一致）。探针：回拨 -10s 修复前永不触发，修复后 327ms 精确触发。
+- **看门狗 1MB 上限丢完整帧（🔴）**：`noteLines` 先清空超 1MB 的 pending 再扫描，>1MB 的完整 data 帧被整体丢弃 → 健康大帧流被误判空闲断流。现先消费完整行续期 lastDataAt，再对剩余 partial 限 1MB。
+- **首聊误报零内容帧（🔴 合规）**：`trackConversation` 把 role-only/usage-only/错误帧都计为真实对话 → 误发 /ops/events＋领奖。现仅 `delta.content`/`tool_calls`/`reasoning_content`/`message.content` 非空才计；EOF 无尾换行末帧也判。
+- **非对话响应合成首聊（🔴 合规）**：任意 ok 非 SSE body（GET /v1/models、embeddings）都计对话。现 fetch 钩子仅 `/chat/completions` 才跟踪，非 SSE 仅 `object==="chat.completion"` 且含真实内容才计。
+- **宿主注入 options.fetch 从未接线（🔴）**：工厂收 options 却全走默认 global fetch，绕过宿主网络栈/代理。现 `hostFetch` 统一传入 forwardRequest/fetchLiveModels/fetchCredits/exchangeRelayKey/importDesktopKey/checkinToday/ensureInvite/recordDailyConversation/refreshAccount/OAuth；未注入时留 undefined 让默认参数调用时解析全局 fetch。
+- **GET/HEAD Request 空 body → 503**：无 body 的 GET/HEAD Request `clone().text()` 给 ""，原样传 fetch 被 undici/Bun 拒。现空串 body 归一 undefined。
+- **refresh-lock clear 复活已作废凭据（🔴）**：`clear()` 发生在在途刷新期间时，旧 fn 成功后无条件写回 done，60s 内回放已作废 refresh_token → 持续 401。现 per-key 代数闸（与 usage-cache 同款）。
+- **refresh-lock 60s 回放绕过较新优先**：内层 done 回放只校验 expires>now，不与传入 auth.expires 比较 → 新导入凭据被旧值覆盖。现 run 增 `minExpires`，缓存更旧则不回放。
+- **导入 +24h 兜底丢弃新轮换凭据（🔴）**：无真实 exp 时臆造 +24h，C5 把刚轮换的真实 TTL 新凭据判「更旧」而丢弃。现兜底改 0（未知过期，宿主按 refreshLead 尽快续期）。
+- **先轮换再验身份丢 token（🔴）**：`refreshAccount` 先消耗一次性 refresh_token 再 assertUidMatch，缺 userId 时新 token 无处落地双端掉登录。现轮换前先验 expectedUid；导入拒绝无 sub 的 JWT。
+- **账户接口 body 掐断当成功（🔴）**：`requestJson` 的 readBody 不带 fetch signal，body 被超时掐断归一 {} → 假签到/假「没有任务」。现 fetch 与 readBody 共用超时 signal，中断抛 504；checkinToday 去掉 `creditsAwarded ?? 0`，缺失必抛 502。
+- **裸 401 不自愈**：账户接口空 body 401 默认 upstream_error，isAccountSessionRejected=false。现与 fetchJson 对齐默认 sessionExpired。
+- **guard 损坏存档绕过日预算/吞退避（🔴）**：PERSISTED 加载无类型校验，`dayCount:"abc"` 字符串拼接永久绕过 500 预算、`backoffMs:"abc"` 退避 NaN 被吞、`banned:"false"` 误封。现逐字段定型（数值 finite+非负、布尔严格 true、日键形状校验）。
+- **首聊 claimed 坏 credits → null**：`rewardOf` 无 finite 校验，`credits:"abc"` → credit=NaN 序列化 null。现 finite+非负归 0；`taskDone`/`rewardOf` 对非数组 milestones 归一数组，不再抛裸 TypeError。
+- **OAuth loopback 畸形请求崩宿主（🔴）**：`new URL(req.url)` 在 request 监听器内同步抛（如 `//[`）→ uncaughtException。现 try/catch 回 400＋destroy。`close()` 不 settle done/不清定时器/不摘 abort 监听器 → 放弃登录后 wait() 永 pend。现 close() 走 finish 收尾。
+- **折叠分支 choice index 硬编码 0**：n>1 时多 choice 内容合并、finish_reason 互相覆盖。现按 `choice.index ?? i` 写帧，并保留 reasoning_content。
+- **测试/自检**：新增 round10 共 19 用例（看门狗回拨/对照、refresh-lock clear/minExpires、guard 损坏定型、reward 有限、options.fetch 接线、GET 空 body、零内容/真实内容/非对话首聊、大帧流、先验身份、裸 401、loopback 畸形/close），总计 143/143 通过；`scripts/check.mjs` 回归扩到 round6-round10。
+
 ## 0.1.9 — 第八轮自检：跨账号写回防护、取消信号补齐、额度 SWR 真实现
 
 - **跨账号覆盖本机登录态（🔴）**：`refreshAccount` 续期 A 账号时无条件写第一个存在的本机 `auth.json`，会把 B 账号会话静默替换。`persistDesktopAuth` 新增 `expectedUid`，写回前校验磁盘 `access_token` 的 `sub`，不符返回 false 不写；同账号仍正常轮换并保留其它字段。

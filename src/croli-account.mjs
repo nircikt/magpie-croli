@@ -48,6 +48,8 @@ function assertUidMatch(auth, candidateSub, source) {
 }
 
 async function requestJson(url, { method = "GET", key = "", body, form, fetchImpl = fetch, timeoutMs = 30_000 } = {}) {
+  // 0.1.10：fetch 与 readBody 共用同一超时 signal——body 被掐断不得归一 {} 当成功（假签到/假「没有任务」）。
+  const signal = AbortSignal.timeout(timeoutMs)
   let response
   try {
     response = await fetchImpl(url, {
@@ -59,7 +61,7 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
         ...(form ? { "content-type": "application/x-www-form-urlencoded" } : body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(form ? { body: form.toString() } : body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       redirect: "error",
     })
   } catch (error) {
@@ -70,9 +72,15 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
       timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
     )
   }
-  const data = await readBody(response)
+  let data
+  try {
+    data = await readBody(response, { signal })
+  } catch (error) {
+    throw fail(`Croli 账户接口响应体读取中断：${error?.message ?? error}`, 504, CODES.upstreamTimeout)
+  }
   if (!response.ok) {
-    throw fail(errorText(data) || `Croli 账户接口 HTTP ${response.status}`, response.status, data?.error?.code || data?.code || CODES.upstreamError, { data })
+    // 0.1.10：裸 401（空/无识别文案）默认 sessionExpired，与 fetchJson 对齐，让会话自愈触发。
+    throw fail(errorText(data) || `Croli 账户接口 HTTP ${response.status}`, response.status, data?.error?.code || data?.code || (response.status === 401 ? CODES.sessionExpired : CODES.upstreamError), { data })
   }
   // 200 + 业务错误信封：不能当成功数据（否则签到报"没有任务"、续期卡死、封禁漏检）。
   const vendor = vendorErrorOf(data)
@@ -126,6 +134,9 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
   const refreshToken = secret(auth?.refresh)
   if (!refreshToken) throw fail("没有 refresh_token，无法自动续期；请重新一次性导入", 401, CODES.signInRequired)
+  // 0.1.10：先验身份再轮换——refresh_token 一次性，缺 userId 时若先轮换再 assertUidMatch 抛错，
+  // 新 token 无处落地（磁盘/宿主都留死旧 token），双端掉登录。缺身份直接不消耗 token。
+  if (!expectedUid(auth)) throw fail("当前 Croli 账号缺少 userId，已阻止凭证回退；请重新一次性导入", 401, CODES.signInRequired)
 
   const token = await refreshOAuthToken(refreshToken, { fetchImpl })
   const payload = (() => {
@@ -204,11 +215,16 @@ export function findTask(home, key) {
 
 function taskDone(task) {
   if (["claimed", "completed", "complete", "done"].includes(String(task?.status ?? ""))) return true
-  return (task?.milestones ?? []).some((m) => ["claimed", "completed", "done"].includes(String(m?.status ?? "")))
+  // 0.1.10：milestones 非数组（上游坏形状 {}）曾抛裸 TypeError 无 status/code；归一为数组再判。
+  const milestones = Array.isArray(task?.milestones) ? task.milestones : []
+  return milestones.some((m) => ["claimed", "completed", "done"].includes(String(m?.status ?? "")))
 }
 
 function rewardOf(task) {
-  return Number(task?.milestones?.find((m) => Number(m?.index) === 0)?.credits ?? 0)
+  const milestones = Array.isArray(task?.milestones) ? task.milestones : []
+  const n = Number(milestones.find((m) => Number(m?.index) === 0)?.credits ?? 0)
+  // 0.1.10：与 checkinToday 的 creditsAwarded 闸门同口径——坏形状/负数归 0，不让 credit=NaN 序列化成 null。
+  return Number.isFinite(n) && n >= 0 ? n : 0
 }
 
 /** 每日签到：先看任务状态，未签才 POST；返回 { outcome, credit, streak, message }。 */
@@ -225,7 +241,8 @@ export async function checkinToday(auth, { fetchImpl = fetch } = {}) {
     body: { taskId: task.id },
     fetchImpl,
   })
-  const credit = Number(result.creditsAwarded ?? 0)
+  // 0.1.10：去掉 ??0——缺失 creditsAwarded 必须落到下方 finite 闸门抛 502，不能假成功 +0。
+  const credit = Number(result.creditsAwarded)
   if (result.alreadyCheckedIn === true) {
     return { outcome: "done", credit: 0, streak: result.streak ?? undefined, message: `今日已签到 · 连续 ${result?.streak?.current ?? 0} 天` }
   }

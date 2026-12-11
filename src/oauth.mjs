@@ -124,7 +124,16 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
     // signal 在 startLoopback 之前就已 aborted：上面已直接 throw，这里兜底 setup 期间取消。
     if (signal?.aborted) finish(reject, new Error("登录已取消"))
     server.on("request", (req, res) => {
-      const url = new URL(req.url, "http://127.0.0.1")
+      // 0.1.10：畸形请求目标（如 "//["）让 new URL 同步抛 → uncaughtException 崩宿主；
+      // 包 try/catch 回 400 并 destroy 连接，不留挂死 socket。
+      let url
+      try {
+        url = new URL(req.url, "http://127.0.0.1")
+      } catch {
+        try { res.writeHead(400).end("bad request") } catch {}
+        req.destroy()
+        return
+      }
       if (url.pathname !== path) {
         res.writeHead(404).end("not found")
         return
@@ -169,11 +178,9 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
   return {
     redirectUri: `http://127.0.0.1:${settle}${path}`,
     wait: () => done,
-    close: () => {
-      try {
-        server.close()
-      } catch {}
-    },
+    // 0.1.10：close() 必须 settle done + 清定时器 + 摘 abort 监听器（finish 幂等），
+    // 否则宿主先 close 再 callback 会挂到 5min 超时、signal 监听器残留。
+    close: () => finish?.(doneReject, new Error("登录已取消")),
   }
 }
 

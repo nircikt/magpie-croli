@@ -75,12 +75,21 @@ export function guardOf(auth) {
       inviteRecord: null,
     }
     const saved = readJson(guardFile(key))
-    if (saved && typeof saved === "object") {
-      for (const k of PERSISTED) if (saved[k] !== undefined) g[k] = saved[k]
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      // 0.1.10：逐字段定型——损坏存档（dayCount:"abc" / backoffMs:"abc" / banned:"false" / 1e309）
+      // 曾让日预算被字符串拼接永久绕过、退避 NaN 被吞、误封。数值 finite+非负，布尔严格 true，日键形状校验。
+      const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0 }
+      const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : "")
+      for (const k of PERSISTED) {
+        if (saved[k] === undefined) continue
+        if (k === "banned" || k === "chatDone") g[k] = saved[k] === true
+        else if (k === "dayKey" || k === "chatDay") g[k] = day(saved[k])
+        else g[k] = num(saved[k])
+      }
       // 0.1.8 时钟回拨：加载时把冷却 clamp 到 now+cap，落盘的未来 cooldownUntil 不跨重启锁 N 小时。
       const nowMs = Date.now()
-      g.cooldownUntil = Math.min(Number(g.cooldownUntil) || 0, nowMs + BACKOFF_CAP_MS)
-      const rolledBack = nowMs < (Number(g.lastSeenAt) || 0)
+      g.cooldownUntil = Math.min(g.cooldownUntil, nowMs + BACKOFF_CAP_MS)
+      const rolledBack = nowMs < g.lastSeenAt
       // 自然日切换：预算自动归零，但封禁态永久保留；回拨跨日不清零（防双花）。
       if (g.dayKey !== localDayKey() && !rolledBack) {
         g.dayKey = localDayKey()
@@ -90,7 +99,7 @@ export function guardOf(auth) {
         g.chatDay = ""
         g.chatDone = false
       }
-      g.lastSeenAt = Math.max(Number(g.lastSeenAt) || 0, nowMs)
+      g.lastSeenAt = Math.max(g.lastSeenAt, nowMs)
     }
     g.lastSeenAt = Math.max(Number(g.lastSeenAt) || 0, Date.now())
     // 0.1.8：新账号/无存档时 dayKey 不能留空——否则 takeChatSlot 的回拨门（at >= lastSeenAt）在首次调用为假，

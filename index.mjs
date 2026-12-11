@@ -78,23 +78,37 @@ function trackConversation(response, onDone, signal) {
     ;(async () => {
       let cancelled = false
       // 0.1.8：零内容失败流（看门狗补的错误帧/连接重置）＝无真实对话，不得合成首聊事件＋领奖。
+      // 0.1.10：只有真实生成内容才计——role-only/usage-only/finish-only/错误帧不算（合规：反刷量）。
       let sawContent = false
       let pending = ""
+      let nonSseText = ""
       const decoder = new TextDecoder()
       const isSse = String(response.headers?.get?.("content-type") ?? "").includes("text/event-stream")
+      const hasContent = (frame) => {
+        if (!frame || typeof frame !== "object" || frame.error) return false
+        const choices = Array.isArray(frame.choices) ? frame.choices : []
+        for (const c of choices) {
+          const d = c?.delta ?? c?.message ?? {}
+          if (typeof d.content === "string" && d.content.length) return true
+          if (Array.isArray(d.content) && d.content.length) return true
+          if (typeof d.reasoning_content === "string" && d.reasoning_content.length) return true
+          if (Array.isArray(d.tool_calls) && d.tool_calls.length) return true
+        }
+        return false
+      }
+      const noteLine = (line) => {
+        if (!line.startsWith("data:")) return
+        const payload = line.slice(5).trim()
+        if (!payload || payload === "[DONE]") return
+        try { if (hasContent(JSON.parse(payload))) sawContent = true } catch {}
+      }
       const note = (text) => {
         pending += text
         let idx
         while ((idx = pending.indexOf("\n")) >= 0) {
           const line = pending.slice(0, idx).replace(/\r$/, "")
           pending = pending.slice(idx + 1)
-          if (!line.startsWith("data:")) continue
-          const payload = line.slice(5).trim()
-          if (!payload || payload === "[DONE]") continue
-          try {
-            const frame = JSON.parse(payload)
-            if (frame && typeof frame === "object" && !frame.error) sawContent = true
-          } catch {}
+          noteLine(line)
         }
       }
       const onAbort = () => {
@@ -111,11 +125,21 @@ function trackConversation(response, onDone, signal) {
           const { done, value } = await reader.read()
           if (done) break
           if (value) {
-            if (isSse) note(decoder.decode(value, { stream: true }))
-            else sawContent = true // 非流式 JSON 响应：有 body 即有真实对话内容
+            const text = decoder.decode(value, { stream: true })
+            if (isSse) note(text)
+            else nonSseText += text
           }
         }
       } catch {}
+      // 0.1.10：EOF 收尾——SSE 末帧无尾换行也要判；非 SSE 仅 chat.completion 且含真实内容才计。
+      if (isSse) {
+        if (pending.trim()) noteLine(pending.replace(/\r$/, ""))
+      } else if (nonSseText) {
+        try {
+          const frame = JSON.parse(nonSseText)
+          if (frame?.object === "chat.completion" && hasContent(frame)) sawContent = true
+        } catch {}
+      }
       signal?.removeEventListener("abort", onAbort)
       // 宿主取消或零内容＝无真实对话，不合成首聊事件；clone cancel + 宿主 cancel 原分支 → tee 真断上游。
       if (cancelled || !sawContent) return
@@ -136,6 +160,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   const recentRenewals = new Map()
   const RENEWAL_REPLAY_MS = 10 * 60_000
   const cardActions = input?.magpie?.cardActions === true
+  // 0.1.10：宿主注入的 options.fetch 必须接线到所有出站（代理/网络栈由宿主固化）。
+  // 未注入时留 undefined，让各函数默认参数在调用时解析全局 fetch（测试可在建插件后 mock globalThis.fetch）。
+  const hostFetch = typeof options?.fetch === "function" ? options.fetch : undefined
   const option = (key, fallback) => {
     try {
       const value = input?.magpie?.option?.(PROVIDER, key)
@@ -147,11 +174,13 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
 
   const importDesktopResult = async () => {
     try {
-      const imported = await importDesktopKey()
+      const imported = await importDesktopKey({ fetchImpl: hostFetch })
       return makeAuthResult({
         access: imported.key,
         refresh: imported.refreshToken,
-        expires: imported.expiresAt || Date.now() + 24 * 3600_000,
+        // 0.1.10：无真实 exp 时不臆造 +24h——那会让 C5 把刚轮换的新凭据判「更旧」而丢弃。
+        // 0 表示未知过期，宿主按 refreshLead 尽快续期（有 refresh_token 即可自愈）。
+        expires: imported.expiresAt || 0,
         uid: imported.uid,
         metadata: {
           ...imported.metadata,
@@ -165,7 +194,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
 
   const browserLoginResult = async (flow) => {
     try {
-      const token = await flow.complete()
+      const token = await flow.complete({ fetchImpl: hostFetch })
       const exchanged = await importSessionFromToken(token)
       return makeAuthResult(exchanged)
     } catch (error) {
@@ -221,7 +250,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     }
   }
 
-  const exchangeRelayKeyWith = (jwt) => exchangeRelayKey(jwt)
+  const exchangeRelayKeyWith = (jwt) => exchangeRelayKey(jwt, { fetchImpl: hostFetch })
 
   const renewFor = async (auth) => {
     const fp = fingerprint(uidOf(auth) || auth?.refresh || "")
@@ -232,7 +261,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       // 0.1.8（C5）：传入 auth 比回放更新时不回放，让真实续期跑起来。
       && (!auth?.expires || !cached.value.expires || Number(cached.value.expires) >= Number(auth.expires))
     if (cached && stillValid && Date.now() - cached.at < RENEWAL_REPLAY_MS) return cached.value
-    const value = await refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth))
+    const value = await refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth, { fetchImpl: hostFetch }), { minExpires: auth?.expires })
     if (value?.refresh) {
       recentRenewals.set(fp, { value, at: Date.now() })
       // 长运行宿主：顺带清过期回放，Map 不随账号数×时间无界增长。
@@ -247,9 +276,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     const actions = cardActions ? [{ id: "checkin-now", label: "立即签到" }] : undefined
     const [creditResult, inviteResult] = await Promise.allSettled([
       usageCache.read(usageKey, () =>
-        withAccountSessionRecovery(auth, (current) => fetchCredits(current), { renew: renewFor }).then((r) => r.value),
+        withAccountSessionRecovery(auth, (current) => fetchCredits(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => r.value),
       ),
-      option("invite", false) ? ensureInvite(auth).catch(() => null) : Promise.resolve(null),
+      option("invite", false) ? ensureInvite(auth, { fetchImpl: hostFetch }).catch(() => null) : Promise.resolve(null),
     ])
 
     const windows = []
@@ -313,14 +342,14 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     const key = uidOf(auth)
     return checkinLock.run(`${PROVIDER}\n${key}`, async () => {
       try {
-        const recovered = await withAccountSessionRecovery(auth, (current) => checkinToday(current), { renew: renewFor })
+        const recovered = await withAccountSessionRecovery(auth, (current) => checkinToday(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch })
         const result = recovered.value
         usageCache.clear(key)
         // 合规：不再在无真实对话时合成首聊事件结算（Croli 条款 §4.2.3(4)(9) 禁自动化刷量）。
         if (option("invite", false)) {
           try {
             // 0.1.8：会话自愈后用续期后的 auth 读邀请，不拿旧 JWT 白报失败。
-            const invite = await ensureInvite(recovered.auth ?? auth)
+            const invite = await ensureInvite(recovered.auth ?? auth, { fetchImpl: hostFetch })
             result.message = `${result.message} · 邀请链接：${invite.url}`
           } catch {
             result.message = `${result.message} · 邀请链接读取失败`
@@ -403,7 +432,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0" },
         async fetch(fetchInput, init) {
           const fresh = await getAuth()
-          const response = await forwardRequest(fetchInput, init, fresh, { includeUsage: option("includeUsage", true) })
+          const response = await forwardRequest(fetchInput, init, fresh, { includeUsage: option("includeUsage", true), fetchImpl: hostFetch })
           if (!option("autoCheckin", false) || !fresh?.metadata?.croliAccessToken) return response
           let model = ""
           try {
@@ -414,10 +443,18 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           } catch {}
           // 0.1.7：只钩成功响应——499/502 等失败请求无真实对话，不合成首聊事件。
           if (!response.ok) return response
+          // 0.1.10：只有 /chat/completions 才是对话——模型目录 list/embeddings/音频等非对话响应
+          // 不得合成首聊事件（旧实现任意 ok 非 SSE body 都计，GET /v1/models 也领奖）。
+          let isChat = false
+          try {
+            const u = typeof fetchInput === "string" ? fetchInput : fetchInput instanceof Request ? fetchInput.url : String(fetchInput?.url ?? "")
+            isChat = new URL(u).pathname.endsWith("/chat/completions")
+          } catch {}
+          if (!isChat) return response
           // 0.1.9：宿主用 Request 对象携带 signal（init 无 signal）时也要感知取消，
           // 否则取消后克隆流读完仍合成首聊事件。与 forwardRequest 的 hostSignal 归一化一致。
           const hostSignal = init?.signal ?? (fetchInput instanceof Request ? fetchInput.signal : null)
-          return trackConversation(response, () => recordDailyConversation(fresh, model), hostSignal)
+          return trackConversation(response, () => recordDailyConversation(fresh, model, { fetchImpl: hostFetch }), hostSignal)
         },
       }
     },
@@ -467,7 +504,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         const failedAt = catalogFailAt.get(ck)
         if (failedAt && failedAt <= Date.now() && Date.now() - failedAt < 30_000) return fallback
         try {
-          const live = await catalogLock.run(ck, () => fetchLiveModels(auth, {}))
+          const live = await catalogLock.run(ck, () => fetchLiveModels(auth, { fetchImpl: hostFetch }))
           catalogFailAt.delete(ck)
           const out = {}
           for (const model of live) out[model.id] = { ...fallback[model.id], ...model }

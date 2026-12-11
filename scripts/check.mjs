@@ -70,7 +70,7 @@ const { rawCredentialOf } = await import(pathToFileURL(join(root, "src/credentia
 ok(rawCredentialOf({ key: "csk_new", access: "csk_old" }) === "csk_new", "凭据读取 key 优先")
 
 console.log("invariants: real behavior tests")
-const testFiles = ["round6", "round7", "round8", "round9"].map((name) => `tests/${name}.test.mjs`)
+const testFiles = ["round6", "round7", "round8", "round9", "round10"].map((name) => `tests/${name}.test.mjs`)
 // 父进程不能预置 NODE_TEST_CONTEXT：那会让 node --test 跳过全部测试文件。
 // node --test 自身会给测试子进程设置该标记，guard/invite 的测试门控仍按真实测试语义生效。
 const testEnv = { ...process.env }
@@ -81,7 +81,7 @@ const testRun = spawnSync(process.execPath, ["--test", ...testFiles], {
   stdio: "inherit",
 })
 if (testRun.error) console.error(testRun.error)
-ok(testRun.status === 0, `round6-round9 真实行为回归（${testFiles.length} 文件）`)
+ok(testRun.status === 0, `round6-round10 真实行为回归（${testFiles.length} 文件）`)
 
 console.log("hygiene")
 const walk = (dir) =>
