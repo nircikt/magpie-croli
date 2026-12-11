@@ -414,7 +414,10 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           } catch {}
           // 0.1.7：只钩成功响应——499/502 等失败请求无真实对话，不合成首聊事件。
           if (!response.ok) return response
-          return trackConversation(response, () => recordDailyConversation(fresh, model), init?.signal)
+          // 0.1.9：宿主用 Request 对象携带 signal（init 无 signal）时也要感知取消，
+          // 否则取消后克隆流读完仍合成首聊事件。与 forwardRequest 的 hostSignal 归一化一致。
+          const hostSignal = init?.signal ?? (fetchInput instanceof Request ? fetchInput.signal : null)
+          return trackConversation(response, () => recordDailyConversation(fresh, model), hostSignal)
         },
       }
     },

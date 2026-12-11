@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.9 — 第八轮自检：跨账号写回防护、取消信号补齐、额度 SWR 真实现
+
+- **跨账号覆盖本机登录态（🔴）**：`refreshAccount` 续期 A 账号时无条件写第一个存在的本机 `auth.json`，会把 B 账号会话静默替换。`persistDesktopAuth` 新增 `expectedUid`，写回前校验磁盘 `access_token` 的 `sub`，不符返回 false 不写；同账号仍正常轮换并保留其它字段。
+- **Request 形态取消仍上报首聊**：`trackConversation` 只读 `init?.signal`，宿主把 signal 挂在 `Request` 上时取消后仍合成首聊。现按 `forwardRequest` 同款归一化 `init?.signal ?? request.signal`。
+- **C4 空闲超时误报网络中断**：timer 拒绝与真实 read 拒绝共用 catch，统一走网络文案。现 timer 用专属哨兵分流：真空闲→「空闲超时」，read 拒绝→「网络中断」，code/status 仍 `stream_idle_timeout`/504。
+- **只读成功清掉写路径退避**：`accountRequest` 任何 GET 成功都 `noteGuardSuccess`，签到自身 GET→POST 链可立即穿透 429/503 冷却。现仅非 GET 成功清退避。
+- **首聊回拨重复上报**：仅 `chatDay===today` 去重，时钟回拨跨日再恢复会重复完整上报链。现 `chatDone && chatDay>=today` 保留已完成日，完成链推进 `lastSeenAt` 高水位，正向跨日正常放行。
+- **usage-cache 同步异常粘住 + SWR 名不副实**：同步 throw 在登记 pending 前 settle，后续读取永远复用已拒 promise；有旧值仍等待刷新，慢刷新返回 504。现先登记 pending 再微任务调用 loader，有 lastGood 立即返回并后台单飞刷新，仅无旧值有界等待，计时器 finally 清理。
+- **测试/文档/自检**：修复 guard 滑窗用例假绿（未触发第 21 次拒绝）；README 选项默认值与代码对齐（autoCheckin/invite 默认关）；`scripts/check.mjs` 文本正则 invariant 改为运行真实行为回归（round6-round9），hygiene 按交付面扫描并新增 U+FFFD 检测。新增 round9 14 用例，总计 124/124 通过。
+
 ## 0.1.8 — 第七轮自检：时钟回拨横切、凭据损坏风暴、首聊误报回归
 
 - **时钟回拨横切**：guard 冷却/滑窗/日预算/首聊、refresh-lock 回放、usage-cache、recentRenewals/catalogFailAt 全加 `now >= at` 闸门，未来时间戳视同过期。冷却一次性 clamp 写回（逐次重算 min 会永续锁 15min）；新 guard 立即初始化 dayKey（否则并发取号第二次误判跨日清零预算，实测 dayCount 1≠2）。

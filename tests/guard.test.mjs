@@ -3,6 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { accountGuardState, recordDailyConversation } from "../src/croli-account.mjs"
+import { forwardRequest } from "../src/croli.mjs"
 import { assertGuardAllowed, guardOf, guardState, localDayKey, markGuardBanned, noteGuardFailure, releaseChatSlot, takeChatSlot } from "../src/guard.mjs"
 
 const authOf = (id) => ({ access: `csk_${id}`, uid: id, metadata: { userId: id, croliAccessToken: "x.y.z" } })
@@ -15,10 +16,14 @@ test("60 秒滑窗上限：第 21 次请求被本地拒绝，不动上游", asyn
   }
   let sent = 0
   const fetchImpl = async () => { sent++; return new Response("{}", { status: 200 }) }
-  // 账户路径也读同一份护栏状态：窗口未满时账户请求仍可发
+  await assert.rejects(takeChatSlot(auth, { minIntervalMs: 0 }), (e) => e.status === 429)
+  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", {
+    method: "POST", body: JSON.stringify({ model: "m", messages: [] }),
+  }, auth, { fetchImpl })
+  assert.equal(response.status, 429)
   assert.equal(accountGuardState(auth).banned, false)
   assert.equal(sent, 0)
-  assert.equal(guardState(auth).windowCount >= 20, true)
+  assert.equal(guardState(auth).windowCount, 20)
 })
 
 test("封禁按账号隔离：A 号封禁不影响 B 号请求", () => {

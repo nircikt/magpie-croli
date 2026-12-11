@@ -100,7 +100,8 @@ async function accountRequest(auth, url, opts = {}) {
   assertGuardAllowed(auth, { kind: opts?.method && opts.method !== "GET" ? "write" : "read" })
   try {
     const data = await requestJson(url, opts)
-    noteGuardSuccess(auth)
+    // A read success does not prove the paid/write path has recovered.
+    if (String(opts.method ?? "GET").toUpperCase() !== "GET") noteGuardSuccess(auth)
     return data
   } catch (error) {
     noteGuardFailure(auth, error)
@@ -141,7 +142,7 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   // 先原子写回本机登录文件：refresh_token 已一次性轮换，不写回的话客户端与插件都会掉登录。
   await persistDesktopAuth(
     { accessToken: token.accessToken, refreshToken: token.refreshToken, expiresAt: Math.floor(expires / 1000) },
-    { env, platform },
+    { env, platform, expectedUid: expectedUid(auth) },
   ).catch(() => false)
 
   // BUG：上轮凭据改顶层 key 后，这里还只读 access → 降级分支永远抛错（relay 抖动即掉登录）。
@@ -247,7 +248,9 @@ const chatInflight = new Map()
 export async function recordDailyConversation(auth, model, { fetchImpl = fetch } = {}) {
   const g = guardOf(auth)
   const today = localDayKey()
-  if (g.chatDay === today && g.chatDone) return { ok: true, status: "done", credit: 0 }
+  // ISO local day keys sort chronologically. Never replace a completed future
+  // day with a rolled-back day, or returning to the original day posts twice.
+  if (g.chatDone && g.chatDay >= today) return { ok: true, status: "done", credit: 0 }
   if (g.banned || Date.now() < effectiveCooldownUntil(g)) return { ok: false, status: "guarded" }
   // 0.1.8：按账号+日合并并发双链（maxConcurrency=2 曾实发 2×events/2×claim）。
   const key = `${accountKeyOf(auth)}\n${today}`
@@ -265,6 +268,7 @@ async function runDailyChain(auth, model, { fetchImpl }, g, today) {
   if (taskDone(task)) {
     g.chatDay = today
     g.chatDone = true
+    g.lastSeenAt = Math.max(g.lastSeenAt ?? 0, Date.now())
     persistAccountGuard(auth)
     return { ok: true, status: "done", credit: 0 }
   }
@@ -295,12 +299,14 @@ async function runDailyChain(auth, model, { fetchImpl }, g, today) {
   if (taskDone(current)) {
     g.chatDay = today
     g.chatDone = true
+    g.lastSeenAt = Math.max(g.lastSeenAt ?? 0, Date.now())
     persistAccountGuard(auth)
     return { ok: true, status: "claimed", credit: rewardOf(current) }
   }
   // 0.1.8：reported 也记日上限，否则「每天至多一次完整上报链」失守。
   g.chatDay = today
   g.chatDone = true
+  g.lastSeenAt = Math.max(g.lastSeenAt ?? 0, Date.now())
   persistAccountGuard(auth)
   return { ok: true, status: "reported", credit: 0 }
 }

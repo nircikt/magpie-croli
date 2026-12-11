@@ -249,6 +249,8 @@ function gatewayUrl(input) {
 
 const SSE_IDLE_MS = 60_000
 const HEAD_TIMEOUT_MS = 300_000
+// 0.1.9：空闲看门狗 timer 专属哨兵，与真实 read 拒绝分流文案。
+const SSE_IDLE_SENTINEL = Symbol("croli-sse-idle")
 
 /**
  * C4 空闲看门狗：pull 循环 + 每次 read 与「剩余空闲预算」race。
@@ -324,12 +326,13 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
         chunk = await Promise.race([
           reader.read(),
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("sse idle")), remaining)
+            timer = setTimeout(() => reject(SSE_IDLE_SENTINEL), remaining)
             timer.unref?.()
           }),
         ])
-      } catch {
-        return idleEnd(controller, true)
+      } catch (err) {
+        // 0.1.9：timer 触发的真空闲 → 空闲超时文案；真实 read 拒绝 → 网络中断文案。
+        return idleEnd(controller, err !== SSE_IDLE_SENTINEL)
       } finally {
         clearTimeout(timer)
       }

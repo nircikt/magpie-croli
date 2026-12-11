@@ -33,13 +33,26 @@ export async function readDesktopAuth({ authFile, env = process.env, platform = 
   return null
 }
 
+/** 解析 JWT payload.sub（不验签，仅用于写回前的账号一致性比对）。 */
+function jwtSubOf(token) {
+  try {
+    const part = String(token ?? "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
+    return String(JSON.parse(Buffer.from(part, "base64").toString("utf8")).sub ?? "")
+  } catch {
+    return ""
+  }
+}
+
 /**
  * 把 Clerk 轮换后的新会话写回本机登录文件（原子替换，保留其它字段）。
  * 只在文件已存在时写，绝不创建新文件覆盖别处。
+ * 0.1.9：传 expectedUid 时，写回前校验磁盘会话 sub 一致；不符返回 false 不写，
+ * 防止插件续期 A 账号覆盖本机客户端当前登录的 B 账号。
  */
-export async function persistDesktopAuth({ accessToken, refreshToken, expiresAt }, { env = process.env, platform = process.platform } = {}) {
+export async function persistDesktopAuth({ accessToken, refreshToken, expiresAt }, { env = process.env, platform = process.platform, expectedUid } = {}) {
   const found = await readDesktopAuth({ env, platform })
   if (!found) return false
+  if (expectedUid && jwtSubOf(found.document.access_token) !== expectedUid) return false
   const next = {
     ...found.document,
     access_token: accessToken,

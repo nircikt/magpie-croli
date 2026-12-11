@@ -1,6 +1,7 @@
 // scripts/check.mjs —— 交付前自检（skill §8 B2）
 // 动态 import 真实源码做断言 + manifest/图标合法性 + 全源码无本机路径/真凭据。
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -68,38 +69,46 @@ for (const [id, m] of Object.entries(models)) {
 const { rawCredentialOf } = await import(pathToFileURL(join(root, "src/credential.mjs")).href)
 ok(rawCredentialOf({ key: "csk_new", access: "csk_old" }) === "csk_new", "凭据读取 key 优先")
 
-console.log("invariants 0.1.6-0.1.8")
-const srcOf = (p) => readFileSync(join(root, p), "utf8")
-ok(/if \(error && returned === state\)/.test(srcOf("src/oauth.mjs")), "oauth error branch state check")
-ok(/expiresIn > 315_360_000/.test(srcOf("src/oauth.mjs")), "oauth expires_in cap")
-ok(/timeoutMs = 30_000, signal/.test(srcOf("src/http.mjs")), "readBody hang timeout + signal")
-ok(/now = Date\.now\(\), signal/.test(srcOf("src/guard.mjs")), "takeChatSlot cancel awareness")
-ok(/t <= at && at - t < WINDOW_MS/.test(srcOf("src/guard.mjs")), "window rejects future stamps")
-ok(/effectiveCooldownUntil/.test(srcOf("src/guard.mjs")), "cooldown rollback clamp")
-ok(/if \(!response\.ok\) return response/.test(srcOf("index.mjs")), "trackConversation ok-only")
-ok(/sawContent/.test(srcOf("index.mjs")), "zero-content stream not reported")
-ok(/amount !== undefined && !Number\.isFinite\(amount\)/.test(srcOf("src/quota.mjs")), "quota per-field finite")
-ok(/replace\(\/\[\^a-zA-Z0-9_-\]\/g, "_"\)/.test(srcOf("src/store.mjs")), "fileOf sanitize")
-ok(/negativeUntil = now \+ NEGATIVE_TTL_MS\s*\n\s*throw corruptCredentialError/.test(srcOf("src/device-sign.mjs")), "corrupt negative cache")
-ok(/!Array\.isArray\(body\.stream_options\)/.test(srcOf("src/request-rewrite.mjs")), "stream_options array guard")
-ok(/now\(\) >= entry\.at/.test(srcOf("src/usage-cache.mjs")), "usage-cache rollback gate")
-ok(/myGen === \(gens\.get\(k\) \?\? 0\)/.test(srcOf("src/usage-cache.mjs")), "usage-cache generation guard")
+console.log("invariants: real behavior tests")
+const testFiles = ["round6", "round7", "round8", "round9"].map((name) => `tests/${name}.test.mjs`)
+// 父进程不能预置 NODE_TEST_CONTEXT：那会让 node --test 跳过全部测试文件。
+// node --test 自身会给测试子进程设置该标记，guard/invite 的测试门控仍按真实测试语义生效。
+const testEnv = { ...process.env }
+delete testEnv.NODE_TEST_CONTEXT
+const testRun = spawnSync(process.execPath, ["--test", ...testFiles], {
+  cwd: root,
+  env: testEnv,
+  stdio: "inherit",
+})
+if (testRun.error) console.error(testRun.error)
+ok(testRun.status === 0, `round6-round9 真实行为回归（${testFiles.length} 文件）`)
 
 console.log("hygiene")
 const walk = (dir) =>
   readdirSync(dir).flatMap((name) => {
     const p = join(dir, name)
-    if (statSync(p).isDirectory()) return name === "node_modules" || name === ".git" ? [] : walk(p)
-    return /\.(mjs|js|json|md)$/.test(name) ? [p] : []
+    if (name === "node_modules" || name === ".git") return []
+    if (statSync(p).isDirectory()) return walk(p)
+    return [p]
   })
-const files = walk(join(root, "src")).concat([join(root, "index.mjs")])
+// 只扫 package.json.files 里确实存在的交付项：src/index/README/CHANGELOG/LICENSE。
+// tests/ 下的本机夹具与探针不属于交付面，绝不纳入 hygiene。
+const files = (Array.isArray(pkg.files) ? pkg.files : [])
+  .filter((entry) => typeof entry === "string")
+  .flatMap((entry) => {
+    const p = join(root, entry)
+    if (!existsSync(p)) return []
+    return statSync(p).isDirectory() ? walk(p) : [p]
+  })
+const rel = (f) => f.replace(root, "")
 const localPath = /[A-Za-z]:\\\\?(Users|DSH)|\/Users\/[a-z]/
 const realSecret = /csk_[A-Za-z0-9]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/
 for (const f of files) {
   const text = readFileSync(f, "utf8")
-  ok(!localPath.test(text), `无本机绝对路径：${f.replace(root, "")}`)
-  ok(!realSecret.test(text), `无真实凭据：${f.replace(root, "")}`)
-  ok(!/console\.(log|error|warn)\(/.test(text), `运行时无调试输出：${f.replace(root, "")}`)
+  ok(!localPath.test(text), `无本机绝对路径：${rel(f)}`)
+  ok(!realSecret.test(text), `无真实凭据：${rel(f)}`)
+  ok(!/console\.(log|error|warn)\(/.test(text), `运行时无调试输出：${rel(f)}`)
+  ok(!text.includes("\uFFFD"), `无 UTF-8 替换字符：${rel(f)}`)
 }
 
 console.log(fails.length === 0 ? "\nCHECK PASS" : `\nCHECK FAIL (${fails.length})`)

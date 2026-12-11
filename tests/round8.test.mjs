@@ -100,7 +100,9 @@ test("0.1.8：usage-cache 回拨后 ok 条目视同过期，重新 load", async 
   t = 1_000_000 - 7200_000
   let calls = 0
   const r = await c.read("u", async () => { calls++; return 42 })
-  assert.equal(r, 42)
+  assert.equal(r, 100, "SWR returns last good while refreshing")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(await c.read("u", async () => 999), 42)
   assert.equal(calls, 1)
 })
 
