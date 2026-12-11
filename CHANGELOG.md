@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.33
+- 修复 quota.usage 的 null 兜底缺口：`usage({...} = {})` 的参数默认值只兜 `undefined`，不兜 `null`——`usage(null)` 在解构处抛裸 TypeError（非 QuotaShapeError），违反本模块「导出构造器对任意输入归一或抛有形状错误」的契约，且与同模块 `usageWindow(input ?? {})` 的口径不一致。改为 `usage(input = {})` + `const {...} = input ?? {}`，与 usageWindow 对齐。usage 为导出 API（index.mjs 重导出，当前无内部 null 调用点，属潜在缺陷）。
+- 新增「契约完备性」回归矩阵（round33）：28 个敌意输入（null/0/NaN/±Infinity/数组/坏信封/超长串/嵌套）× 19 个导出纯函数，断言只返回声明形状或抛本模块有形状错误，不得抛裸 TypeError/RangeError；另测 usageWindow 对 8 个极端时间串（含 Date 上界 275760-09-13）只抛 QuotaShapeError。该矩阵即本轮发现缺陷的取证工具，固化为常驻测试防回归。
+- 本轮逐行复核此前未细读的 desktop-import/croli-account/oauth/croli/guard/device-sign/quota 与 index.mjs 余段：desktop-import 的 tmp 名已含 pid+Date.now()+seq+randomBytes（同进程并发不互踩）、croli-account 续期前先验身份、oauth 双路径均校验 expires_in（finite、0<x≤10年）故 refreshAccount 的 toISOString 安全、croli 的 429/402/401/403 分支与 guard 记账顺序对称、device-sign 负缓存与时钟回拨自愈——无新缺陷。
+- 全量 285/285、CHECK PASS（round6-round33，28 文件）。已推 main。
 ## 0.1.32
 - 修复 refresh-lock「较新优先」post-await 再合并的代数竞态：`clear()` 若恰好发生在 `await running.promise` 期间，再合并判定沿用了 await 前读到的旧 `curGen`，与被 clear 后新起在途的（已 bump 的）gen 不等 → 两个较新代调用方都判定「无可合并」→ 各自跑 fn → 单飞契约破裂、同一枚一次性 refresh_token 被双消耗（第二次必 invalid_grant）。改为 await 恢复后按当前代数 `againGen` 重判，使后者合并进前者已开的新代在途。系 round29 clear-inflight 修复在同分支的残留缺口。
 - 实证探针：构造「旧代在途未 settle + 两个较新代调用方进入 await + clear + 旧结果不够新」竞态，修复前 fn 执行 2 次（["B","C"] 双消耗），修复后 1 次（C 合并 B）。round10/29 无回归。

@@ -93,7 +93,11 @@ export function usageWindow(input) {
   return { ...window, ...rest }
 }
 
-export function usage({ plan, windows, error } = {}) {
+export function usage(input = {}) {
+  // 0.1.33：参数默认值只兜 undefined，不兜 null——`usage(null)` 曾在解构处抛裸 TypeError
+  // （非 QuotaShapeError），与本模块 usageWindow 的 `input ?? {}` 口径不一致，违反
+  // 「导出构造器对任意输入归一或抛有形状错误」的契约。这里与 usageWindow 对齐。
+  const { plan, windows, error } = input ?? {}
   const list = Array.isArray(windows) ? windows.filter(Boolean) : []
   if (error) {
     if (list.length > 0) {
