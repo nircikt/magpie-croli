@@ -129,14 +129,16 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
         res.writeHead(404).end("not found")
         return
       }
+      const returned = url.searchParams.get("state") ?? ""
       const error = url.searchParams.get("error")
-      if (error) {
+      // 0.1.7：error 回调同样先验 state——本机任意进程不得无 state 中止进行中的登录；
+      // error_description 截 200 字符，防超长文本反射进宿主失败文案。
+      if (error && returned === state) {
         res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end("<h2>登录未完成</h2><p>请回到 Magpie 查看错误后重试。</p>")
-        finish(reject, new Error(url.searchParams.get("error_description") || error))
+        finish(reject, new Error(String(url.searchParams.get("error_description") || error).slice(0, 200)))
         return
       }
       const code = url.searchParams.get("code") ?? ""
-      const returned = url.searchParams.get("state") ?? ""
       if (!code || returned !== state) {
         res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end("<h2>回调校验失败</h2><p>state 不匹配，请重新登录。</p>")
         return

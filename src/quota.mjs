@@ -36,7 +36,6 @@ export function usageWindow(input) {
   const { name, used, amount, limit, unit, balance, display, resetsAt, runsOutAt, runsOut, aside, textOnly, span, ...rest } = input ?? {}
   const window = { name: String(name ?? "额度") }
 
-  const hasAmount = Number.isFinite(amount) || Number.isFinite(limit)
   if (textOnly === true) {
     if (used !== undefined || amount !== undefined || limit !== undefined) {
       throw new QuotaShapeError(`text-only 窗口不能带 used/amount/limit：${window.name}`)
@@ -61,21 +60,28 @@ export function usageWindow(input) {
     return { ...window, ...rest }
   }
 
+  // 0.1.7：amount/limit 逐项校验——NaN 漏进窗口会变 JSON null，违反「坏形状必抛」契约；
+  // amount 必须与 limit 成对（单项 amount 会造出 limit 0 的矛盾窗口）；used+limit 单项合法。
+  if (amount !== undefined && !Number.isFinite(amount)) throw new QuotaShapeError(`amount 不是有限数字：${window.name}`)
+  if (limit !== undefined && !Number.isFinite(limit)) throw new QuotaShapeError(`limit 不是有限数字：${window.name}`)
+  if (amount !== undefined && limit === undefined) throw new QuotaShapeError(`amount 必须与 limit 成对：${window.name}`)
   if (!Number.isFinite(used)) {
     throw new QuotaShapeError(`窗口缺少 used（要 text-only 必须显式 textOnly: true）：${window.name}`)
   }
   window.used = Math.max(0, Number(used))
-  if (hasAmount) {
-    window.amount = Number(amount ?? 0)
-    window.limit = Number(limit ?? 0)
-  }
+  if (amount !== undefined) window.amount = Number(amount)
+  if (limit !== undefined) window.limit = Number(limit)
   if (unit) window.unit = String(unit)
   if (display) window.display = String(display)
   const resetIso = toIso(resetsAt)
   if (resetIso) window.resetsAt = resetIso
   const runsOutIso = toIso(runsOutAt)
   if (runsOutIso) window.runsOutAt = runsOutIso
-  if (runsOut !== undefined) window.runsOut = Number(runsOut)
+  if (runsOut !== undefined) {
+    const ro = Number(runsOut)
+    if (!Number.isFinite(ro)) throw new QuotaShapeError(`runsOut 不是有限数字：${window.name}`)
+    window.runsOut = ro
+  }
   if (Number.isFinite(span) && span > 0) window.span = Math.trunc(span)
   return { ...window, ...rest }
 }

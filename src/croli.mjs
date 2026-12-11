@@ -261,6 +261,18 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
   let lastDataAt = Date.now()
   let pending = ""
   let closed = false
+  let ctrlRef = null
+  const detach = () => hostSignal?.removeEventListener("abort", onHostAbort)
+  // 0.1.7：流阶段宿主 signal-only abort 也要真断上游（0.1.6 监听在响应头到达即移除，
+  // 持续 data 帧时看门狗永不查 aborted → 上游白耗 token）。看门狗自挂监听到流终结。
+  const onHostAbort = () => {
+    if (closed) return
+    closed = true
+    detach()
+    try { ctrlRef?.close() } catch {}
+    reader.cancel().catch(() => {})
+  }
+  if (hostSignal && !hostSignal.aborted) hostSignal.addEventListener("abort", onHostAbort, { once: true })
   const noteLines = (text) => {
     pending += text
     // H2：畸形上游持续无换行字节流时 pending 无界增长；超 1MB 按空闲断流。
@@ -277,6 +289,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
   const idleEnd = (controller, readError = false) => {
     if (closed) return
     closed = true
+    detach()
     if (hostSignal?.aborted) {
       try { controller.close() } catch {}
       return reader.cancel().catch(() => {})
@@ -295,6 +308,10 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
     return reader.cancel().catch(() => {})
   }
   return new ReadableStream({
+    start(controller) {
+      ctrlRef = controller
+      if (hostSignal?.aborted) onHostAbort()
+    },
     async pull(controller) {
       if (closed) return
       const remaining = idleMs - (Date.now() - lastDataAt)
@@ -317,6 +334,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
       if (closed) return
       if (chunk.done) {
         closed = true
+        detach()
         try { controller.close() } catch {}
         return
       }
@@ -325,6 +343,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
     },
     cancel() {
       closed = true
+      detach()
       return reader.cancel().catch(() => {})
     },
   })
@@ -394,7 +413,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   const headTimer = setTimeout(() => ctrl.abort(new DOMException("Croli 首字节超时", "TimeoutError")), headMs)
   headTimer.unref?.()
   try {
-    await takeChatSlot(auth)
+    await takeChatSlot(auth, { signal: hostSignal })
     slotTaken = true
   } catch (error) {
     // 护栏止损（429 窗口/日预算/排队超时、403 封禁复检）保留原状态码：
@@ -415,7 +434,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     if (response.status === 429 || response.status >= 500) noteGuardFailure(auth, { status: response.status })
     else if (response.ok) noteGuardSuccess(auth)
     if (response.status === 429) {
-      const data = await readBody(response.clone())
+      const data = await readBody(response.clone(), { signal: hostSignal })
       // A3：文案必须命中网关 creditWords（余额/credit/balance），否则 429 被指数重试放大成挂死。
       const retryAfter = response.headers.get("retry-after")
       return errorResponse(
@@ -426,7 +445,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       )
     }
     if (response.status === 401) {
-      const data = await readBody(response.clone())
+      const data = await readBody(response.clone(), { signal: hostSignal })
       const text = errorText(data)
       // 模型级 401（无权/未开通）只搁置该模型，不能杀整账号。
       if (isModelUnserved(text) || /premium|not[_ -]?allowed|no[_ -]?permission|无权|未开通/i.test(text)) {
@@ -435,7 +454,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       return errorResponse(`Croli 登录态已失效，请重新导入或重新登录：${text}`, 401, CODES.sessionExpired, { signIn: "expired" })
     }
     if (response.status === 403 || response.status === 404) {
-      const data = await readBody(response.clone())
+      const data = await readBody(response.clone(), { signal: hostSignal })
       const text = errorText(data)
       if (response.status === 403 && /has been banned|user .*banned/i.test(text)) {
         markGuardBanned(auth)
@@ -458,7 +477,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     const ctype = String(response.headers.get("content-type") ?? "").toLowerCase()
     if (response.ok && !ctype.includes("text/event-stream")) {
       // readBody 返回已解析对象（失败时为 {_text}）；要原始文本需从 clone 读。
-      const data = await readBody(response.clone())
+      const data = await readBody(response.clone(), { signal: hostSignal })
       const vendor = vendorErrorOf(data)
       if (vendor) {
         return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)

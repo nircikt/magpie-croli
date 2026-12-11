@@ -40,9 +40,27 @@ export function errorResponse(message, status, code, extra = {}) {
   return jsonResponse({ error: { message: text, type: code, code, status } }, status, out)
 }
 
-export async function readBody(response) {
+export async function readBody(response, { timeoutMs = 30_000, signal } = {}) {
+  let timer
+  let onAbort
   try {
-    const text = await response.text()
+    // 0.1.7：头到 body 挂死不得让 forwardRequest 永久 pending（headTimer 只罩首字节）；
+    // 超时归一 {} 交下游形状校验抛有形状错误；宿主 abort 则抛 reason 走 499。
+    const text = await Promise.race([
+      response.text(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("readBody timeout")), timeoutMs)
+        timer.unref?.()
+        if (signal) {
+          const abortReason = () => signal.reason ?? new DOMException("Aborted", "AbortError")
+          if (signal.aborted) reject(abortReason())
+          else {
+            onAbort = () => reject(abortReason())
+            signal.addEventListener("abort", onAbort, { once: true })
+          }
+        }
+      }),
+    ])
     if (!text) return {}
     try {
       const parsed = JSON.parse(text)
@@ -53,8 +71,12 @@ export async function readBody(response) {
     } catch {
       return { _text: text }
     }
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error
     return {}
+  } finally {
+    clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener("abort", onAbort)
   }
 }
 

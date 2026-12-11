@@ -66,8 +66,8 @@ function makeAuthResult({ access, refresh, expires, metadata, uid }) {
   }
 }
 
-/** 在后台读完 clone 的流，读完后再执行回调（不碰原 Response）。 */
-function trackConversation(response, onDone) {
+/** 在后台读完 clone 的流，读完后再执行回调（不碰原 Response）。宿主取消则停读并断上游，不上报。 */
+function trackConversation(response, onDone, signal) {
   try {
     const clone = response.clone()
     const reader = clone.body?.getReader?.()
@@ -76,12 +76,25 @@ function trackConversation(response, onDone) {
       return response
     }
     ;(async () => {
+      let cancelled = false
+      const onAbort = () => {
+        cancelled = true
+        reader.cancel().catch(() => {})
+      }
+      if (signal) {
+        if (signal.aborted) onAbort()
+        else signal.addEventListener("abort", onAbort, { once: true })
+      }
       try {
         for (;;) {
+          if (cancelled) break
           const { done } = await reader.read()
           if (done) break
         }
       } catch {}
+      signal?.removeEventListener("abort", onAbort)
+      // 宿主取消＝无真实对话，不合成首聊事件；clone 分支 cancel + 宿主 cancel 原分支 → tee 真断上游。
+      if (cancelled) return
       try {
         await onDone()
       } catch {}
@@ -368,7 +381,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           try {
             model = String(JSON.parse(init?.body || "{}")?.model || "")
           } catch {}
-          return trackConversation(response, () => recordDailyConversation(fresh, model))
+          // 0.1.7：只钩成功响应——499/502 等失败请求无真实对话，不合成首聊事件。
+          if (!response.ok) return response
+          return trackConversation(response, () => recordDailyConversation(fresh, model), init?.signal)
         },
       }
     },

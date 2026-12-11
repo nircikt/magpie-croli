@@ -157,13 +157,16 @@ export function assertGuardAllowed(auth, { kind = "write" } = {}) {
  * 模型调用取号：最小间隔 + 60s 滑窗 + 每日预算 + 并发上限。
  * 排队超过 MAX_QUEUE_WAIT_MS 直接 429，不把压力转嫁给上游。
  */
-export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now() } = {}) {
+export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(), signal } = {}) {
   assertGuardAllowed(auth)
+  // 0.1.7：排队期间宿主取消要立即响应，且被取消的请求不扣日预算/滑窗名额。
+  if (signal?.aborted) throw fail("Croli 请求已取消（排队期间宿主取消）", 499, CODES.aborted)
   const g = guardOf(auth)
   // C1：检查与改写之间隔 await 会让并发同读同睡同醒（窗口/日预算/最小间隔全失守）。
   // 循环复检：睡醒后重算三上限；最后一轮检查→改写同步完成，并发醒来的调用按微任务顺序被最小间隔推开。
   let at = now
-  for (let attempt = 0; ; attempt++) {
+  let queued = 0
+  for (;;) {
     g.window = (g.window ?? []).filter((t) => at - t < WINDOW_MS)
     if (g.window.length >= WINDOW_MAX) throw fail("Croli 账号请求过快（60 秒窗口上限），本次请求未发出", 429, CODES.rateLimited)
     const dayKey = localDayKey(at)
@@ -171,12 +174,28 @@ export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(
       g.dayKey = dayKey
       g.dayCount = 0
     }
-    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽，本次请求未发出", 429, CODES.rateLimited)
+    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽��本次请求未发出", 429, CODES.rateLimited)
     const wait = Math.max(0, (g.lastAt ?? 0) + minIntervalMs - at)
-    if (wait > MAX_QUEUE_WAIT_MS) throw fail("Croli 账号请求过快（排队超时），本次请求未发出", 429, CODES.rateLimited)
+    // 0.1.7：排队预算累计 ≤MAX_QUEUE_WAIT_MS（旧 attempt≤3 可叠到 ~15s，与注释承诺漂移）。
+    if (queued + wait > MAX_QUEUE_WAIT_MS) throw fail("Croli 账号请求过快（排队超时），本次请求未发出", 429, CODES.rateLimited)
     if (wait === 0) break
-    if (attempt >= 3) throw fail("Croli 账号请求过快（排队超时），本次请求未发出", 429, CODES.rateLimited)
-    await new Promise((resolve) => setTimeout(resolve, wait))
+    queued += wait
+    await new Promise((resolve, reject) => {
+      let onAbort
+      const t = setTimeout(() => {
+        if (onAbort) signal?.removeEventListener("abort", onAbort)
+        resolve()
+      }, wait)
+      t.unref?.()
+      if (signal) {
+        onAbort = () => {
+          clearTimeout(t)
+          reject(fail("Croli 请求已取消（排队期间宿主取消）", 499, CODES.aborted))
+        }
+        if (signal.aborted) onAbort()
+        else signal.addEventListener("abort", onAbort, { once: true })
+      }
+    })
     assertGuardAllowed(auth)
     at = Date.now()
   }

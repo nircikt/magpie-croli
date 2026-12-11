@@ -12,7 +12,10 @@ export function cacheDir() {
 }
 
 export function fileOf(prefix, tag) {
-  return join(cacheDir(), `${prefix}-${tag}.json`)
+  // 0.1.7：消毒 prefix/tag——导出函数不得让 "../" 逃出 cache 目录（生产调用方全传 16-hex 指纹）。
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, "_")
+  const safeTag = String(tag).replace(/[^a-zA-Z0-9_-]/g, "_")
+  return join(cacheDir(), `${safePrefix}-${safeTag}.json`)
 }
 
 export function readJson(file, fallback = null) {

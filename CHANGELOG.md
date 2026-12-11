@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.7 — 第六轮自检：oauth error 分支 state 绕过 + quota 契约洞 + 取消语义回退修复
+
+- **oauth error 回调绕过 state**：本机任意进程无 state 发 `/callback?error=…` 即可中止进行中的登录，error_description 无长度限制反射进宿主文案。现 error 分支先验 state（不匹配 400 续等），description 截 200 字符。
+- **quota 逐项有限校验**：amount/limit 仅一项 isFinite 即放行，NaN 兄弟漏进窗口变 JSON null；单项 amount 造 limit 0 矛盾窗口；runsOut 未校验。现逐项 isFinite 抛 QuotaShapeError、amount 必须与 limit 成对、按字段赋值（limit 单项不再伪造 amount 0）。
+- **流阶段宿主 abort 不断上游**（0.1.5 引入的取消语义回退）：onHostAbort 监听在响应头到达即移除，持续 data 帧时看门狗永不查 aborted。现看门狗自挂 abort 监听到流终结：安静 close + reader.cancel 真断上游。
+- **非 SSE body 挂死永 pending**：headTimer 只罩首字节，错误分支/JSON 200 的 readBody 无超时。readBody 加 30s 兜底（超时归一 {} 交形状校验）+ signal 感知（abort 抛 reason 走 499）。
+- **排队 sleep 不响应取消且照扣预算**：takeChatSlot 接收 signal，sleep 竞态 abort → 立即 499，不扣日预算/滑窗；排队预算改累计 ≤5s（旧 attempt≤3 可叠 ~15s）。
+- **失败响应也触发首聊上报**：trackConversation 只钩 ok 响应；宿主 cancel 时停读 clone 并 cancel（tee 双分支 cancel 真断上游），取消不上报。
+- 顺手：store.fileOf 消毒 prefix/tag 防 ../ 逃逸。
+- 测试 81 → 90（round6 九用例：error 无/错 state 续等、截断、quota 契约、tag 消毒、累计预算、readBody 挂死、sleep 取消 499 不扣预算、502 不钩、流 abort 真断+不上报）。
+
 ## 0.1.6 — 第五轮自检：6 真 bug 修复 + 看门狗硬化
 
 - **D1/D2 oauth 放弃流程崩溃**：登录被放弃（宿主不调 wait）时超时 reject 无 handler → unhandledRejection 崩进程；listen 失败不清定时器/不关 server。现 `done.catch(()=>{})` 兜底（wait 仍向真实调用者抛错）、listen 失败 finish+close、timer unref、finish 内 removeEventListener、预取消 signal 直接 throw 不起 listen。
