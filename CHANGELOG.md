@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.31
+- 修复额度窗口构造器钱包分支 display 归一缺口：`usageWindow` balance 分支原 `display ?? fallback` 让非字符串 display（数字/对象）原样泄漏进窗口，与 textOnly/aside/used 三分支的 `String()` 契约不一致，宿主可渲染出 `[object Object]`/裸数字。改为 truthy 判定 + `String(display)`，与其余分支完全同口径（空串/0 走 fallback 余额文案）。
+- 本轮完成 src 全模块盘点深审（quota.mjs 为本会话此前唯一未逐行复核的模块；index.mjs 余段 320-636、catalog 空目录负缓存、renewFor 回放/清理、trackConversation EOF 收尾复无新缺陷）。
+- 回归 round31（3 用例）：钱包 display 数字/对象归一、空值走 fallback、四类窗口 display 全 string。全量 278/278、CHECK PASS。已推 main。
 ## 0.1.30
 - 修复邀请链接主机白名单与官网基址脱钩的漂移缺陷（round27 同族在 invite.mjs 复发）：`parseCroliInviteInput` 原内联裸主机名 `["www.croli.net","croli.net"]` 与 `INVITE_PAGE`/`WEBSITE` 各自独立，域名迁移后 `buildInviteUrl` 跟随新基址生成的官方链接会被自家解析器拒绝（「邀请链接必须是 Croli 官方 https 邀请地址」）。改由 `context.WEBSITE` 单一派生 `INVITE_HOSTS`（www 主机 + 去 www 裸域名），路径白名单由 `INVITE_PAGE.pathname` 派生。
 - 防漂移扫描补盲：round27 扫描正则要求 `https://` 前缀，漏掉 invite.mjs 的裸主机名字面量；round30 新增「src（除 context.mjs）无裸 `croli.net` 字面量」普查用例，堵住整类内联主机名漂移。

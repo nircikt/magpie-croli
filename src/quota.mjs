@@ -60,7 +60,10 @@ export function usageWindow(input) {
     const value = Number(balance)
     if (!Number.isFinite(value)) throw new QuotaShapeError(`钱包余额不是数字：${window.name}`)
     window.balance = value
-    window.display = display ?? `余额 ${value} ${unit ?? ""}`.trim()
+    // 0.1.31：与 textOnly/aside/used 三分支同款 String() 归一——旧 `display ?? fallback`
+    // 让非字符串 display（数字/对象）原样泄漏进钱包窗口，违反本模块「坏形状必抛/归一」契约，
+    // 宿主渲染出 "[object Object]"/裸数字。truthy 判定与其余分支一致（空串/0 走 fallback）。
+    window.display = display ? String(display) : `余额 ${value} ${unit ?? ""}`.trim()
     return { ...window, ...rest }
   }
 
