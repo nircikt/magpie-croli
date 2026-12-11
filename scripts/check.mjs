@@ -20,6 +20,8 @@ console.log("manifest")
 ok(pkg.type === "module", "type: module")
 ok(pkg.main === "./index.mjs" && pkg.exports === "./index.mjs", "main === exports === ./index.mjs")
 ok(typeof pkg.version === "string" && /^\d+\.\d+\.\d+/.test(pkg.version), "version 语义化")
+ok(typeof pkg.magpie?.summary === "string" && pkg.magpie.summary.length > 0, "magpie.summary 存在")
+ok(/^>=20$/.test(String(pkg.engines?.node)), "engines.node >=20")
 ok(typeof pkg.magpie?.name === "string" && pkg.magpie.name.length > 0, "magpie.name 存在")
 ok(typeof pkg.magpie?.providers?.croli?.id === "string", "magpie.providers.croli 声明")
 ok(Number.isInteger(pkg.magpie?.maxConcurrency) && pkg.magpie.maxConcurrency >= 1, "maxConcurrency 为正整数")
@@ -48,6 +50,10 @@ ok(typeof plugin.config === "function", "config 钩子")
 ok(plugin.auth?.provider === "croli", "auth.provider = croli（id 不可变）")
 ok(Array.isArray(plugin.auth?.methods) && plugin.auth.methods.length >= 3, "登录方式 >= 3")
 for (const k of ["refresh", "loader", "usage", "checkin"]) ok(typeof plugin.auth[k] === "function", `auth.${k}`)
+ok(
+  typeof plugin.auth.refreshLead === "number" && plugin.auth.refreshLead <= 40 * 60_000,
+  "refreshLead ≤40min（J15）",
+)
 
 const cfg = {}
 await plugin.config(cfg)
@@ -59,6 +65,7 @@ const models = staticModels()
 ok(Object.keys(models).length > 0, "静态表非空")
 for (const [id, m] of Object.entries(models)) {
   ok(m.tool_call === true && m.toolcall === true, `${id} tool_call/toolcall 双写`)
+  ok(m.reasoning === true && typeof m.attachment === "boolean", `${id} 顶层 reasoning/attachment 存在`)
   ok(m.api?.id === id, `${id} api.id 正确`)
   ok(m.free === false, `${id} free=false（消耗积分）`)
   ok(
@@ -70,7 +77,7 @@ const { rawCredentialOf } = await import(pathToFileURL(join(root, "src/credentia
 ok(rawCredentialOf({ key: "csk_new", access: "csk_old" }) === "csk_new", "凭据读取 key 优先")
 
 console.log("invariants: real behavior tests")
-const testFiles = ["round6", "round7", "round8", "round9", "round10", "round11", "round12", "round13"].map((name) => `tests/${name}.test.mjs`)
+const testFiles = ["round6", "round7", "round8", "round9", "round10", "round11", "round12", "round13", "round14"].map((name) => `tests/${name}.test.mjs`)
 // 父进程不能预置 NODE_TEST_CONTEXT：那会让 node --test 跳过全部测试文件。
 // node --test 自身会给测试子进程设置该标记，guard/invite 的测试门控仍按真实测试语义生效。
 const testEnv = { ...process.env }
@@ -81,7 +88,7 @@ const testRun = spawnSync(process.execPath, ["--test", ...testFiles], {
   stdio: "inherit",
 })
 if (testRun.error) console.error(testRun.error)
-ok(testRun.status === 0, `round6-round13 真实行为回归（${testFiles.length} 文件）`)
+ok(testRun.status === 0, `round6-round14 真实行为回归（${testFiles.length} 文件）`)
 
 console.log("hygiene")
 const walk = (dir) =>

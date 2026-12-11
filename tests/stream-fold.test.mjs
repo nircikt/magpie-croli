@@ -3,7 +3,10 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { forwardRequest, vendorErrorOf } from "../src/croli.mjs"
 
-const auth = { key: "csk_test_stream", metadata: { kind: "croli-gateway-key", userId: "stream-test" } }
+const auth = () => {
+  const id = `stream-${Math.random().toString(36).slice(2)}`
+  return { key: `csk_${id}_abcdefghijklmnop`, metadata: { kind: "croli-gateway-key", userId: id } }
+}
 const init = (stream) => ({
   method: "POST",
   body: JSON.stringify({ model: "gpt-5.6-sol", messages: [{ role: "user", content: "hi" }], stream }),
@@ -21,7 +24,7 @@ test("stream:true + 上游 200 合法 JSON → SSE 单帧 + [DONE]，无 content
       status: 200,
       headers: { "content-type": "application/json", "content-length": String(completion.length), "content-encoding": "gzip" },
     })
-  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(true), auth, { fetchImpl, deviceIdentity: null })
+  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(true), auth(), { fetchImpl, deviceIdentity: null })
   assert.equal(response.status, 200)
   assert.match(response.headers.get("content-type"), /text\/event-stream/)
   assert.equal(response.headers.get("content-length"), null)
@@ -46,7 +49,7 @@ test("B1: 输入是 Request 对象（body 在 request 里而非 init）也能折
     body: JSON.stringify({ model: "gpt-5.6-sol", messages: [], stream: true }),
     headers: { "content-type": "application/json" },
   })
-  const response = await forwardRequest(req, undefined, auth, { fetchImpl, deviceIdentity: null })
+  const response = await forwardRequest(req, undefined, auth(), { fetchImpl, deviceIdentity: null })
   assert.match(response.headers.get("content-type"), /text\/event-stream/)
   const text = await response.text()
   assert.ok(text.includes('"delta":{"content":"hello"}'), "content 必须在 delta（读 request.body 而非 init.body）")
@@ -61,17 +64,27 @@ test("F8: 裸 2xx 业务错误码（201/299）+ message 不被当成功放行", 
 })
 
 test("stream:false + 合法 JSON → 原样 JSON 返回（不折叠）", async () => {  const fetchImpl = async () => new Response(completion, { status: 200, headers: { "content-type": "application/json" } })
-  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(false), auth, { fetchImpl, deviceIdentity: null })
+  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(false), auth(), { fetchImpl, deviceIdentity: null })
   assert.match(response.headers.get("content-type"), /application\/json/)
   const body = await response.json()
   assert.equal(body.choices[0].message.content, "hello")
 })
 
 test("stream:true + 200 JSON 业务错误信封 → 仍然归一为 error（不折叠）", async () => {
+  const err = JSON.stringify({ error: { message: "channel exhausted", code: "no_channel" } })
+  const fetchImpl = async () => new Response(err, { status: 200, headers: { "content-type": "application/json" } })
+  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(true), auth(), { fetchImpl, deviceIdentity: null })
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.match(body.error.message, /channel exhausted/)
+})
+
+test("stream:true + 200 JSON 额度错误 → 归一 429 + Retry-After", async () => {
   const err = JSON.stringify({ error: { message: "quota exceeded", code: "rate_limit" } })
   const fetchImpl = async () => new Response(err, { status: 200, headers: { "content-type": "application/json" } })
-  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(true), auth, { fetchImpl, deviceIdentity: null })
-  assert.equal(response.status, 502)
+  const response = await forwardRequest("https://ds.croli.net/v1/chat/completions", init(true), auth(), { fetchImpl, deviceIdentity: null })
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get("retry-after"), "60")
   const body = await response.json()
   assert.match(body.error.message, /quota exceeded/)
 })

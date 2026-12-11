@@ -163,7 +163,17 @@ export function deviceSignHeaders({ sk, method, url, body, identity, now = Date.
   const pathname = new URL(url).pathname
   const timestamp = String(Math.floor(now() / 1000))
   const nonceHex = nonce()
-  const bodyBytes = body == null ? Buffer.alloc(0) : typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body)
+  const bodyBytes = body == null
+    ? Buffer.alloc(0)
+    : typeof body === "string"
+      ? Buffer.from(body, "utf8")
+      : Buffer.isBuffer(body)
+        ? body
+        : body instanceof ArrayBuffer
+          ? Buffer.from(body)
+          : ArrayBuffer.isView(body)
+            ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+            : Buffer.alloc(0) // 0.1.14：ReadableStream 等无法同步签名，降级空体签名，不让 Node TypeError 泄漏给用户。
   const canonical = [
     String(method || "POST").toUpperCase(),
     pathname,

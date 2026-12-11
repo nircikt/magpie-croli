@@ -9,7 +9,7 @@ import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
-import { BASE, MODEL_SPECS, RELAY_SEARCH, isUsableModel } from "./context.mjs"
+import { BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
 import { assertGuardAllowed, markGuardBanned, noteGuardFailure, noteGuardSuccess, releaseChatSlot, takeChatSlot } from "./guard.mjs"
 
@@ -62,27 +62,43 @@ function deviceHeadersOrEmpty(input) {
  * A1/A9：识别藏在 200 响应体里的厂商业务错误（error 对象/字符串、error_code/error_msg）。
  * 合法成功信封（code:200/"success"/"0"）不算错误。
  */
+function classifyVendorError(message, fallback) {
+  const text = String(message ?? "")
+  // A3/J16：200 信封里的额度/欠费错误归一 429 + credit 文案，避免网关 failRate 指数重试且不换号。
+  if (/余额|欠费|充值|额度不足|额度已用尽|credit|balance|quota|insufficient|rate.?limit|too many requests/i.test(text)) {
+    return { status: 429, code: CODES.rateLimited, retryAfter: 60 }
+  }
+  if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
+    return { status: 401, code: CODES.sessionExpired, signIn: "expired" }
+  }
+  if (/has been banned|user .*banned|账号.*封禁/i.test(text)) return { status: 403, code: CODES.invalidRequest }
+  return fallback
+}
+
 export function vendorErrorOf(data) {
   if (!data || typeof data !== "object") return null
   // 只放行明确的成功码，不用 200-299 区间一刀切：上游可能用裸 code:201/299
   // 表示业务错误，区间放行会把 "code:299 + quota exceeded" 当成功 → 空回复。
   const okCode = (v) => v == null || v === "" || ["0", "200", "success", "ok"].includes(String(v).toLowerCase())
+  const fallback = { status: 502, code: CODES.upstreamError }
   const err = data.error
   if (err && typeof err === "object" && (err.message || (err.code && !okCode(err.code)))) {
     // error.code 也要过白名单：{"error":{"code":200}} 是成功信封，不能被当错误文案。
-    return { message: String(err.message ?? err.code), status: 502, code: CODES.upstreamError }
+    return { ...classifyVendorError(String(err.message ?? err.code), fallback), message: String(err.message ?? err.code) }
   }
   if (typeof err === "string" && err.trim()) {
-    return { message: err.slice(0, 300), status: 502, code: CODES.upstreamError }
+    return { ...classifyVendorError(err.slice(0, 300), fallback), message: err.slice(0, 300) }
   }
   const code = data.error_code ?? data.errcode
   const msg = data.error_msg ?? data.errmsg
   if (!okCode(code) && msg) {
-    return { message: `${code}: ${msg}`, status: 502, code: CODES.upstreamError }
+    const message = `${code}: ${msg}`
+    return { ...classifyVendorError(message, fallback), message }
   }
   const top = data.code
   if (!okCode(top) && (data.message || data.msg)) {
-    return { message: `${top}: ${data.message ?? data.msg}`, status: 502, code: CODES.upstreamError }
+    const message = `${top}: ${data.message ?? data.msg}`
+    return { ...classifyVendorError(message, fallback), message }
   }
   return null
 }
@@ -127,15 +143,8 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
   // "缺字段"或假成功，且封禁/鉴权错误被包成 502 让自愈与熔断失效）。
   const vendor = vendorErrorOf(data)
   if (vendor) {
-    const text = `${vendor.message}`
-    // 鉴权/封禁类映射回真实语义，让 withAccountSessionRecovery / guard banned 能识别。
-    // 0.1.11：补 invalid_token（token 在前）与中文登录失效措辞，与 isLoginBroken 白名单口径对齐。
-    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
-      throw fail(text, 401, CODES.sessionExpired)
-    }
-    if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
-      throw fail(text, 403, CODES.invalidRequest)
-    }
+    const text = String(vendor.message ?? "上游业务错误")
+    if (vendor.signIn) throw Object.assign(new Error(text), { status: vendor.status, code: vendor.code, signIn: vendor.signIn })
     throw fail(text, vendor.status, vendor.code)
   }
   return data
@@ -151,8 +160,11 @@ export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity 
     extraHeaders: deviceHeadersOrEmpty({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
   })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
-  const present = new Set(data.data.map((row) => row?.id).filter(Boolean))
-  return MODEL_SPECS.filter((spec) => present.has(spec.id) && isUsableModel(spec.id)).map((spec) => ({ id: spec.id, name: spec.name }))
+  const rows = data.data.filter((row) => {
+    const id = String(row?.id ?? "").trim()
+    return id && !UNUSABLE.has(id)
+  })
+  return rows.map(liveModelEntry)
 }
 
 /** 用 Clerk JWT 在 relay 目录里换一个 csk_ 网关 Key。 */
@@ -264,7 +276,8 @@ function gatewayUrl(input) {
 }
 
 const SSE_IDLE_MS = 60_000
-const HEAD_TIMEOUT_MS = 300_000
+const HEAD_TIMEOUT_MS = 120_000
+const SSE_TOTAL_MS = 600_000
 // 0.1.9：空闲看门狗 timer 专属哨兵，与真实 read 拒绝分流文案。
 const SSE_IDLE_SENTINEL = Symbol("croli-sse-idle")
 
@@ -274,11 +287,12 @@ const SSE_IDLE_SENTINEL = Symbol("croli-sse-idle")
  * 空闲到期：cancel 上游 reader（断连接），补一条错误帧 + [DONE] 再 close，宿主不会挂死在半死流上。
  * 宿主取消：安静 close，不注入错误帧（499 语义在首字节阶段处理）。
  */
-function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
+function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, hostSignal = null } = {}) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
-  let lastDataAt = Date.now()
+  const startedAt = Date.now()
+  let lastDataAt = startedAt
   let pending = ""
   // 0.1.11：当前未完整行是否为 data 行（含被 1MB cap 丢弃缓冲的超大 data 行）。
   // 单条大帧跨 chunk / 单行传输 > idleMs 时，完整行迟迟不到齐，旧实现只认完整行续期 → 误杀健康流。
@@ -345,8 +359,9 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
       // 0.1.10：时钟回拨时 lastDataAt 落在未来，remaining 会被撑大到回拨量，
       // 半死流远超 idleMs 仍不断（实测回拨 10s → 看门狗 10s 不触发）。回拨即重置空闲预算。
       const now = Date.now()
+      if (totalMs > 0 && now - startedAt >= totalMs) return idleEnd(controller)
       if (now < lastDataAt) lastDataAt = now
-      const remaining = idleMs - (now - lastDataAt)
+      const remaining = Math.min(idleMs - (now - lastDataAt), totalMs > 0 ? totalMs - (now - startedAt) : Infinity)
       if (remaining <= 0) return idleEnd(controller)
       let timer
       let chunk
@@ -394,7 +409,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
  * OpenAI 兼容请求直通：只改鉴权、模型前缀与 stream usage，
  * messages / system / tools 保持原样；Response 原样交回，不读流。
  */
-export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, idleMs = SSE_IDLE_MS, headMs = HEAD_TIMEOUT_MS, bodyTimeoutMs = 30_000 } = {}) {
+export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, headMs = HEAD_TIMEOUT_MS, bodyTimeoutMs = 30_000 } = {}) {
   let key
   let url
   try {
@@ -430,7 +445,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     }
   }
   if (typeof body === "string") {
-    body = rewriteJsonBody(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage] : [])])
+    body = rewriteJsonBody(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage()] : [])])
   }
   // 0.1.10：GET/HEAD 的 Request 无 body 时 clone().text() 给 ""，原样传 fetch 会被
   // undici/Bun 拒（GET/HEAD cannot have body）→ 503。空串 body 归一 undefined。
@@ -440,7 +455,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   try {
     Object.assign(headers, deviceHeadersOrEmpty({ sk: key, method, url, body: body ?? null, identity: deviceIdentity }))
   } catch (error) {
-    return errorResponse(error?.message ?? String(error), 400, CODES.invalidRequest)
+    return errorResponse("Croli 设备签名准备失败，请检查本机客户端凭据后重试", 400, CODES.invalidRequest)
   }
 
   try {
@@ -485,7 +500,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       redirect: "error",
     })
     clearTimeout(headTimer)
-    if (response.status === 429 || response.status >= 500) noteGuardFailure(auth, { status: response.status })
+    if (response.status === 429 || response.status >= 500 || response.status === 402) noteGuardFailure(auth, { status: response.status === 402 ? 429 : response.status })
     else if (response.ok) noteGuardSuccess(auth)
     if (response.status === 429) {
       const data = await readBody(response.clone(), { signal: hostSignal })
@@ -496,7 +511,17 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         `Croli 上游限流：账号 credit/余额 配额或请求频率受限（rate_limited）。${errorText(data) || "请稍后重试"}`,
         429,
         CODES.rateLimited,
-        retryAfter ? { retryAfter } : {},
+        retryAfter ? { retryAfter } : {},      )
+    }
+    if (response.status === 402) {
+      const data = await readBody(response.clone(), { signal: hostSignal })
+      discardUpstream()
+      noteGuardFailure(auth, { status: 429 })
+      return errorResponse(
+        `Croli 账号余额不足（credit balance 欠费）：${errorText(data) || "请充值后重试"}`,
+        429,
+        CODES.rateLimited,
+        { retryAfter: 60, signIn: "kept" },
       )
     }
     if (response.status === 401) {
@@ -505,7 +530,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       discardUpstream()
       // 模型级 401（无权/未开通）只搁置该模型，不能杀整账号。
       if (isModelUnserved(text) || /premium|not[_ -]?allowed|no[_ -]?permission|无权|未开通/i.test(text)) {
-        return errorResponse(`Croli 该模型无权限或未开通：${text}`, 403, CODES.invalidRequest)
+        return errorResponse(`Croli 该模型无权限或未开通：${text}`, 403, CODES.invalidRequest, { signIn: "kept" })
       }
       return errorResponse(`Croli 登录态已失效，请重新导入或重新登录：${text}`, 401, CODES.sessionExpired, { signIn: "expired" })
     }
@@ -523,7 +548,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       }
       if (response.status === 403 && /device|signature|access_denied|x-croli/i.test(text)) {
         discardUpstream()
-        return errorResponse(`Croli 设备签名校验未通过：${text}`, 403, CODES.invalidRequest)
+        return errorResponse(`Croli 设备签名校验未通过：${text}`, 403, CODES.invalidRequest, { signIn: "kept" })
       }
       if (isModelUnserved(text)) {
         discardUpstream()
@@ -557,7 +582,14 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       const vendor = vendorErrorOf(data)
       if (vendor) {
         discardUpstream()
-        return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)
+        // 200 + 业务错误不能算成功：清退避会让宿主无退避重打上游。
+        if (!hostSignal?.aborted) noteGuardFailure(auth, { status: vendor.status, message: vendor.message })
+        return errorResponse(
+          `${vendor.status === 429 ? `Croli 账号 credit/余额 配额受限（余额不足或频率受限）：` : "Croli 上游返回业务错误："}${vendor.message}`,
+          vendor.status,
+          vendor.code,
+          { retryAfter: vendor.retryAfter, signIn: vendor.signIn },
+        )
       }
       // P1#3：调用方要流式，但上游忽略 stream 回了完整 JSON（合法 completion）。
       // 网关原样转发不转换 → AI SDK 只能读 data: 帧。必须转成 **chat.completion.chunk**
@@ -612,7 +644,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       const headers = new Headers(response.headers)
       headers.delete("content-length")
       headers.delete("content-encoding")
-      return new Response(watchSseIdle(response.body, { idleMs, hostSignal }), { status: response.status, headers })
+      return new Response(watchSseIdle(response.body, { idleMs, totalMs, hostSignal }), { status: response.status, headers })
     }
     passthrough = true
     return response

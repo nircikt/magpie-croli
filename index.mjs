@@ -4,12 +4,11 @@
 //
 //   ① config          src/context.mjs     声明 provider + 静态模型表
 //   ② auth.options    index.mjs           开关（自动签到 / 回传用量）
-//   ③ auth.import     src/croli.mjs       一次性从本机客户端导入
-//   ④ auth.loader     src/croli.mjs       出站 fetch：设备签名 + 请求直通
-//   ⑤ auth.usage      index.mjs           积分余额 / 今日免费额度 / 邀请
-//   ⑥ auth.checkin    src/croli-account.mjs 每日签到 + 每日首聊结算
-//   ⑦ auth.action     index.mjs           卡片上的「立即签到」按钮
-//   ⑧ provider.models src/croli.mjs       动态目录 + 静态兜底
+//   ③ auth.loader     src/croli.mjs       出站 fetch：设备签名 + 请求直通
+//   ④ auth.usage      index.mjs           积分余额 / 今日免费额度 / 邀请
+//   ⑤ auth.checkin    src/croli-account.mjs 每日签到 + 每日首聊结算
+//   ⑥ auth.action     index.mjs           卡片上的「立即签到」按钮
+//   ⑦ provider.models src/croli.mjs       动态目录 + 静态兜底
 //
 // ⚠ 入口只导出 CroliPlusPlugin 与 _internal。多导出一个函数，magpie 会把它当成第二个插件。
 
@@ -39,7 +38,7 @@ import { accountJwtOf, credentialKindOf, fingerprint, uidOf } from "./src/creden
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
-import { CODES } from "./src/http.mjs"
+import { CODES, OFFICIAL_UA } from "./src/http.mjs"
 
 const PROVIDER_NAME = "croli"
 // 动态目录缓存：成功回放 10 分钟、失败 30 秒内不再打上游（宿主每次展开列表都会问一次）。
@@ -153,9 +152,37 @@ function trackConversation(response, onDone, signal) {
 }
 
 export const CroliPlusPlugin = async (input = {}, options = {}) => {
-  const usageCache = createUsageCache({ ttlMs: 60_000, failTtlMs: 5_000 })
+  const usageCache = createUsageCache({ ttlMs: 60_000, failTtlMs: 15_000 })
   const refreshLock = createRefreshLock()
   const checkinLock = createRefreshLock({ replayMs: 0 })
+  const authErrorResult = (kind, error) => {
+    const expired = isAccountSessionRejected(error)
+    if (kind === "usage") {
+      return {
+        plan: "croli",
+        windows: [],
+        error: `账户信息读取失败：${String(error?.message ?? error)}；模型调用不受影响`,
+        signIn: expired ? "expired" : "kept",
+      }
+    }
+    if (kind === "checkin") {
+      return { outcome: "failed", message: `签到失败：${String(error?.message ?? error)}`, signIn: expired ? "expired" : "kept" }
+    }
+    if (kind === "action") {
+      return { message: `签到失败：${String(error?.message ?? error)}`, signIn: expired ? "expired" : "kept" }
+    }
+    return new Response(JSON.stringify({ error: { message: `账户信息读取失败：${String(error?.message ?? error)}`, type: CODES.signInRequired, code: CODES.signInRequired, status: 401 } }), {
+      status: 401,
+      headers: { "content-type": "application/json; charset=utf-8", "x-magpie-sign-in": expired ? "expired" : "kept" },
+    })
+  }
+  const safeGetAuth = async (kind, getAuth) => {
+    try {
+      return { ok: true, value: await getAuth() }
+    } catch (error) {
+      return { ok: false, error }
+    }
+  }
   // 一次性 refresh_token 轮换后，宿主内存里仍是旧 token：按账号指纹回放最近一次续期结果。
   // 所有续期（含 withAccountSessionRecovery 内部触发的）都经 renewFor 记录。
   const recentRenewals = new Map()
@@ -276,32 +303,26 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
   }
 
   const authUsage = async (auth) => {
-    const usageKey = uidOf(auth)
+    const usageKey = `${uidOf(auth) || "anon"}:${fingerprint(gatewayKeyOf(auth) || "")}`
     const actions = cardActions ? [{ id: "checkin-now", label: "立即签到" }] : undefined
-    // 0.1.11：邀请链改用 credits 自愈后的凭据（doCheckin 0.1.8 同款）——
-    // 旧并行结构 invite 用原始 auth：会话过期且无磁盘缓存时邀请窗口静默消失。
-    let recoveredAuth = null
+    // 0.1.14：邀请链自带会话自愈（0.1.12 起），不再依赖 credits 的 recoveredAuth——
+    // 与 credits 并行发起省 1 RTT；两条链的续期都经 renewFor 单飞，不会双消耗 refresh_token。
+    const invitePromise = option("invite", false)
+      ? withAccountSessionRecovery(auth, (current) => ensureInvite(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then(
+          (r) => ({ status: "fulfilled", value: r.value }),
+          () => ({ status: "fulfilled", value: null }),
+        )
+      : Promise.resolve({ status: "fulfilled", value: null })
     let creditResult
     try {
       const value = await usageCache.read(usageKey, () =>
-        withAccountSessionRecovery(auth, (current) => fetchCredits(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => {
-          recoveredAuth = r.auth ?? null
-          return r.value
-        }),
+        withAccountSessionRecovery(auth, (current) => fetchCredits(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => r.value),
       )
       creditResult = { status: "fulfilled", value }
     } catch (reason) {
       creditResult = { status: "rejected", reason }
     }
-    // 0.1.12：邀请链自身包会话自愈——recoveredAuth 只在 usageCache await loader（缓存未命中）时赋值；
-    // 缓存命中 / SWR lastGood 立即返回时 recoveredAuth 恒 null，邀请链仍拿过期原始 auth → 401 静默消失。
-    // 给 ensureInvite 独立 withAccountSessionRecovery，不依赖 per-call recoveredAuth（与 checkin/usage 对称）。
-    const inviteResult = await (option("invite", false)
-      ? withAccountSessionRecovery(recoveredAuth ?? auth, (current) => ensureInvite(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then(
-          (r) => ({ status: "fulfilled", value: r.value }),
-          () => ({ status: "fulfilled", value: null }),
-        )
-      : Promise.resolve({ status: "fulfilled", value: null }))
+    const inviteResult = await invitePromise
 
     const windows = []
     if (creditResult.status === "fulfilled") {
@@ -356,40 +377,52 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
 
   const doCheckin = async (auth, { manual = false } = {}) => {
     if (!accountJwtOf(auth)) {
-      return { outcome: "ineligible", message: "纯 API Key 没有签到凭证；请用「从本机 Croli 客户端导入」或浏览器登录" }
+      return { outcome: "ineligible", message: "纯 API Key 没有签到凭证；请用「从本机 Croli 客户端导入」或浏览器登录", signIn: "kept" }
     }
     if (!manual && !option("autoCheckin", false)) {
-      return { outcome: "inactive", message: "自动签到已关闭" }
+      return { outcome: "inactive", message: "自动签到已关闭", signIn: "kept" }
     }
-    const key = uidOf(auth)
+    const key = `${uidOf(auth) || "anon"}:${fingerprint(gatewayKeyOf(auth) || "")}`
     return checkinLock.run(`${PROVIDER}\n${key}`, async () => {
       try {
+        // 0.1.14：签到与邀请互不依赖，同时发起省 1 RTT（invite opt-in 时）；
+        // 两条链各自包会话自愈，续期经 renewFor 单飞不会双消耗 refresh_token。invite 失败不影响签到结果。
+        const invitePromise = option("invite", false)
+          ? withAccountSessionRecovery(auth, (current) => ensureInvite(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch })
+              .then((r) => r.value)
+              .catch(() => null)
+          : null
         const recovered = await withAccountSessionRecovery(auth, (current) => checkinToday(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch })
         const result = recovered.value
         usageCache.clear(key)
-        // 合规：不再在无真实对话时合成首聊事件结算（Croli 条款 §4.2.3(4)(9) 禁自动化刷量）。
-        if (option("invite", false)) {
-          try {
-            // 0.1.8：会话自愈后用续期后的 auth 读邀请，不拿旧 JWT 白报失败。
-            const invite = await ensureInvite(recovered.auth ?? auth, { fetchImpl: hostFetch })
-            // 0.1.13：ensureInvite 失败负缓存期可能返回 null（无磁盘缓存时），不靠 TypeError 兜底。
-            result.message = invite?.url ? `${result.message} · 邀请链接：${invite.url}` : `${result.message} · 邀请链接暂不可用`
-          } catch {
-            result.message = `${result.message} · 邀请链接读取失败`
-          }
+        if (invitePromise) {
+          const invite = await invitePromise
+          result.message = invite?.url ? `${result.message} · 邀请链接：${invite.url}` : `${result.message} · 邀请链接暂不可用`
         }
-        return result
+        return { ...result, signIn: "kept" }
       } catch (error) {
-        return { outcome: "failed", message: String(error?.message ?? error).slice(0, 400) }
+        const expired = isAccountSessionRejected(error)
+        return {
+          outcome: "failed",
+          message: expired
+            ? "账户会话已过期，签到未完成；请重新导入或登录一次。模型调用不受影响"
+            : `签到失败：${String(error?.message ?? error).slice(0, 400)}`,
+          signIn: expired ? "expired" : "kept",
+        }
       }
     })
   }
 
+  // J15：按当前凭据 TTL 动态计算提前刷新阈值（min(TTL/3, 40min)），短 TTL 令牌不再「永远该刷新」。
+  const refreshLeadFor = (auth) => {
+    const ttl = Number(auth?.expires ? auth.expires - Date.now() : 0)
+    return Number.isFinite(ttl) && ttl > 0 ? Math.max(60_000, Math.min(ttl / 3, 40 * 60_000)) : 5 * 60_000
+  }
   const authHook = {
     provider: PROVIDER,
     icon: ICON,
     maxConcurrency: 2,
-    refreshLead: 6 * 3600_000,
+    refreshLead: refreshLeadFor({}),
     options: [
       {
         key: "autoCheckin",
@@ -440,21 +473,38 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         placeholder: "csk_...",
       },
     ],
-    async refresh(auth) {
+    async refresh(auth, provider) {
       // 落库可能是 type:"api" 且带 refresh（可移除形状），不能按 type 跳过续期。
       if (!auth?.refresh) return undefined
-      return renewFor(auth)
+      try {
+        const result = await renewFor(auth)
+        if (result && provider && Number.isFinite(Number(result.expires))) {
+          provider.refreshLead = Math.max(60_000, Math.min((Number(result.expires) - Date.now()) / 3, 40 * 60_000))
+        }
+        return result
+      } catch (error) {
+        // A5/A6：终局码标 expired 让宿主停止重试；5xx/网络瞬态保留旧令牌，交下次 refresh 再试。
+        if (isAccountSessionRejected(error) || [400, 401, 403, 404, 409].includes(Number(error?.status))) {
+          throw Object.assign(new Error(`Croli 登录态已失效，请重新导入：${String(error?.message ?? error)}`), { signIn: "expired", status: 401, code: CODES.sessionExpired })
+        }
+        return undefined
+      }
     },
     async loader(getAuth) {
-      const auth0 = await getAuth()
+      const loaded = await safeGetAuth("loader", getAuth)
+      if (!loaded.ok) return authErrorResult("loader", loaded.error)
+      const auth0 = loaded.value
       const key = gatewayKeyOf(auth0)
       if (!key) return {}
       return {
         baseURL: BASE,
         apiKey: key,
-        headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0" },
+        refreshLead: refreshLeadFor(auth0),
+        headers: { "user-agent": OFFICIAL_UA },
         async fetch(fetchInput, init) {
-          const fresh = await getAuth()
+          const freshLoaded = await safeGetAuth("loader", getAuth)
+          if (!freshLoaded.ok) return authErrorResult("loader", freshLoaded.error)
+          const fresh = freshLoaded.value
           const response = await forwardRequest(fetchInput, init, fresh, { includeUsage: option("includeUsage", true), fetchImpl: hostFetch })
           if (!option("autoCheckin", false) || !fresh?.metadata?.croliAccessToken) return response
           let model = ""
@@ -484,25 +534,30 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       }
     },
     async usage(getAuth) {
-      const auth = await getAuth()
-      if (!auth || !gatewayKeyOf(auth)) return { error: "未登录", windows: [] }
+      const loaded = await safeGetAuth("usage", getAuth)
+      if (!loaded.ok) return authErrorResult("usage", loaded.error)
+      const auth = loaded.value
+      if (!auth || !gatewayKeyOf(auth)) return { error: "未登录", windows: [], plan: "croli", signIn: "kept" }
       if (!auth.metadata?.croliAccessToken) {
-        return { error: "API Key 模式不读取客户端额度与邀请；模型调用不受影响", windows: [] }
+        return { error: "API Key 模式不读取客户端额度与邀请；模型调用不受影响", windows: [], plan: "croli", signIn: "kept" }
       }
       return authUsage(auth)
     },
     async checkin(getAuth) {
-      const auth = await getAuth()
-      return doCheckin(auth)
+      const loaded = await safeGetAuth("checkin", getAuth)
+      if (!loaded.ok) return authErrorResult("checkin", loaded.error)
+      return doCheckin(loaded.value)
     },
   }
 
   if (cardActions) {
-    authHook.action = async (getAuth, _provider, { id } = {}) => {
+    authHook.action = async (getAuth, _provider, { id, signal } = {}) => {
       if (id !== "checkin-now") return { message: `未知操作：${String(id)}` }
-      const auth = await getAuth()
-      const result = await doCheckin(auth, { manual: true })
-      return { message: result?.message ?? "已尝试签到" }
+      if (signal?.aborted) return { message: "请求已取消", signIn: "kept" }
+      const loaded = await safeGetAuth("action", getAuth)
+      if (!loaded.ok) return authErrorResult("action", loaded.error)
+      const result = await doCheckin(loaded.value, { manual: true })
+      return { message: result?.message ?? "已尝试签到", signIn: result?.signIn ?? "kept" }
     }
   }
 
@@ -523,26 +578,32 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         const fallback = staticModels()
-        if (!gatewayKeyOf(auth)) return fallback
+        const markFellBack = (out) => {
+          Object.defineProperty(out, Symbol.for("magpie.fellBack"), { value: true, enumerable: false })
+          return out
+        }
+        if (!gatewayKeyOf(auth)) return markFellBack(fallback)
         // 缓存键必须含网关 Key 指纹：同 uid 换 Key 重登后不能回放旧 Key 拉的目录。
         const ck = `${uidOf(auth) || "anon"}:${fingerprint(gatewayKeyOf(auth) || "")}`
         const failedAt = catalogFailAt.get(ck)
-        if (failedAt && failedAt <= Date.now() && Date.now() - failedAt < 30_000) return fallback
+        if (failedAt && failedAt <= Date.now() && Date.now() - failedAt < 30_000) return markFellBack(fallback)
         try {
           const live = await catalogLock.run(ck, () => fetchLiveModels(auth, { fetchImpl: hostFetch }))
           catalogFailAt.delete(ck)
           const out = {}
           for (const model of live) out[model.id] = { ...fallback[model.id], ...model }
-          return Object.keys(out).length > 0 ? out : fallback
+          return Object.keys(out).length > 0 ? out : markFellBack(fallback)
         } catch (error) {
           if (error?.status === 401) {
+            // Key 失效也写短负缓存：宿主每次展开列表不再重复打上游 401，但状态仍标 expired。
+            catalogFailAt.set(ck, Date.now())
             throw Object.assign(new Error("Croli 网关 API Key 已失效，请重新导入或更换"), { signIn: "expired" })
           }
           catalogFailAt.set(ck, Date.now())
           // 长运行宿主：顺带清过期失败标记，Map 不随账号数×时间无界增长。
           for (const [k, at] of catalogFailAt) if (at > Date.now() || Date.now() - at >= 30_000) catalogFailAt.delete(k)
-          // 目录失败：交回静态表（宿主会保留已列出的模型）。
-          return fallback
+          // 目录失败：交回静态表并显式标记 fellBack（宿主按失败 TTL 重取，不当权威目录）。
+          return markFellBack(fallback)
         }
       },
     },

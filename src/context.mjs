@@ -14,7 +14,7 @@ export const INVITE_PAGE = "https://www.croli.net/invite/"
 export const SDK = "@ai-sdk/openai-compatible"
 
 // 已确认不可服务的模型：不在 live 列表、直连 503。仅用于过滤，不参与展示。
-const UNUSABLE = new Set(["grok-4.6"])
+export const UNUSABLE = new Set(["grok-4.6"])
 
 // 各模型的窗口 / 输出上限。live 目录只给 id，不给我窗口，这些是实测/同族口径。
 export const MODEL_SPECS = Object.freeze([
@@ -32,6 +32,34 @@ export function isUsableModel(id) {
   return MODEL_SPECS.some((spec) => spec.id === id) && !UNUSABLE.has(id)
 }
 
+// 上游新增但静态表未收录的模型：保守透传，避免动态目录被内置表卡成白名单。
+// 窗口取内置表下界，能力按 text-only + toolcall 放行；不宣称 image/reasoning。
+export function liveModelEntry(row) {
+  const id = String(row?.id ?? "").trim()
+  const spec = MODEL_SPECS.find((item) => item.id === id)
+  if (spec) return { id, name: spec.name }
+  return {
+    id,
+    name: String(row?.name ?? row?.display_name ?? id).slice(0, 120),
+    api: { id, url: BASE, npm: SDK },
+    status: "active",
+    free: false,
+    tool_call: true,
+    toolcall: true,
+    limit: { context: 1_000_000, output: 128_000 },
+    modalities: { input: ["text"], output: ["text"] },
+    capabilities: {
+      temperature: true,
+      reasoning: false,
+      toolcall: true,
+      attachment: false,
+      input: { text: true, image: false, audio: false, video: false, pdf: false },
+      output: { text: true, image: false, audio: false, video: false, pdf: false },
+    },
+    variants: { low: {}, medium: {}, high: {} },
+  }
+}
+
 /** 静态模型表：config hook 与目录失败时的返回值。 */
 export function staticModels() {
   const out = {}
@@ -44,6 +72,9 @@ export function staticModels() {
       status: "active",
       // 免费试用用完后按积分计费，不能标 free，否则路由会反复派发已扣积分的模型。
       free: false,
+      // 0.1.14：顶层字段与 capabilities 同写——宿主换判定路径时不会静默关能力。
+      reasoning: true,
+      attachment: spec.vision,
       // 两处两种拼写都要给：config 静态用 tool_call，provider.models 用 toolcall。
       // 少任何一个都会让工具调用被静默关闭。
       tool_call: true,

@@ -30,7 +30,13 @@ export function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   try {
     mkdirSync(cacheDir(), { recursive: true })
-    writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 })
+    const body = JSON.stringify(value)
+    // 0.1.14：与上次内容相同就不写盘——takeChatSlot + noteGuardSuccess 每次成功对话两次同步写，
+    // 其中第二次（以及稳态下的每一次 backoff 清零）内容完全没变，白白阻塞事件循环。
+    try {
+      if (readFileSync(file, "utf8") === body) return true
+    } catch {}
+    writeFileSync(tmp, body, { mode: 0o600 })
     renameSync(tmp, file)
     return true
   } catch {

@@ -147,12 +147,13 @@ test("0.1.13：ensureInvite 故障期 30s 负缓存（不再每次 usage 重打�
     return json({})
   }
   await assert.rejects(ensureInvite(auth, { fetchImpl: failFetch }))
-  assert.equal(hits, 1)
+  assert.ok(hits >= 1 && hits <= 2, `故障首轮只应打 invite/code（及并行 invite/list），实际 ${hits}`)
+  const hitsAfterFirst = hits
   const r2 = await ensureInvite(auth, { fetchImpl: failFetch })
   const r3 = await ensureInvite(auth, { fetchImpl: failFetch })
   assert.equal(r2, null)
   assert.equal(r3, null)
-  assert.equal(hits, 1, "负缓存期内仍重打上游")
+  assert.equal(hits, hitsAfterFirst, "负缓存期内仍重打上游")
   // 对照：成功路径 memo 不受影响（另一账号）
   const uid2 = "r13-invite-ok"
   const auth2 = acctAuth(uid2, makeJwt(uid2))

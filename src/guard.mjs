@@ -177,7 +177,8 @@ export function assertGuardAllowed(auth, { kind = "write" } = {}) {
   const cdUntil = effectiveCooldownUntil(g)
   if (kind === "write" && Date.now() < cdUntil) {
     throw fail(
-      `Croli 账号退避冷却中（至 ${new Date(cdUntil).toLocaleTimeString()}），本次请求未发出`,
+      // 0.1.14：文案带 credit/余额（网关 creditWords）——本地 429 也走换号/冷却而非指数重试放大。
+      `Croli 账号退避冷却中中（credit/余额 请求频率保护，至 ${new Date(cdUntil).toLocaleTimeString()}），本次请求未发出`,
       429,
       CODES.rateLimited,
     )
@@ -199,16 +200,16 @@ export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(
   let queued = 0
   for (;;) {
     g.window = (g.window ?? []).filter((t) => t <= at && at - t < WINDOW_MS)
-    if (g.window.length >= WINDOW_MAX) throw fail("Croli 账号请求过快（60 秒窗口上限），本次请求未发出", 429, CODES.rateLimited)
+    if (g.window.length >= WINDOW_MAX) throw fail("Croli 账号请求过快（60 秒窗口上限，credit/余额 频率保护），本次请求未发出", 429, CODES.rateLimited)
     const dayKey = localDayKey(at)
     if (g.dayKey !== dayKey && at >= (g.lastSeenAt ?? 0)) {
       g.dayKey = dayKey
       g.dayCount = 0
     }
-    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽，本次请求未发出", 429, CODES.rateLimited)
+    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽（credit/余额 日预算保护），本次请求未发出", 429, CODES.rateLimited)
     const wait = Math.max(0, Math.min(g.lastAt ?? 0, at) + minIntervalMs - at)
     // 0.1.7：排队预算累计 ≤MAX_QUEUE_WAIT_MS（旧 attempt≤3 可叠到 ~15s，与注释承诺漂移）。
-    if (queued + wait > MAX_QUEUE_WAIT_MS) throw fail("Croli 账号请求过快（排队超时），本次请求未发出", 429, CODES.rateLimited)
+    if (queued + wait > MAX_QUEUE_WAIT_MS) throw fail("Croli 账号请求过快（排队超时，credit/余额 频率保护），本次请求未发出", 429, CODES.rateLimited)
     if (wait === 0) break
     queued += wait
     await new Promise((resolve, reject) => {

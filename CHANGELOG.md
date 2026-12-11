@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.14 — 第十三轮自检：目录/刷新/错误契约对齐 + 邀请与缓存并行化
+
+- **静态兜底目录未标 `magpie.fellBack`（🟠）**：4 条失败兜底路径交回静态表时没有 `Symbol.for("magpie.fellBack")` 标记，宿主可能把兜底表当权威目录长期缓存。现所有兜底路径均挂不可枚举 `fellBack`；401 目录失败写 30s 负缓存并抛 `signIn:"expired"`。
+- **动态目录把未知新模型丢掉（🟠）**：`fetchLiveModels` 只映射内置表已知 id，上游新增模型从目录消失。现已知模型用内置规格，未知模型生成保守条目（1M/128k、text-only、tool_call+toolcall、无 reasoning/attachment），同时过滤 unusable 与空 id。
+- **静态模型顶层能力字段缺失**：宿主换判定路径读顶层 `reasoning`/`attachment` 时静默关能力。现顶层与 `capabilities` 同写，`tool_call`/`toolcall` 双拼口径不变。
+- **刷新瞬态错误打掉旧令牌（🟠）**：`auth.refresh` 网络抖动/5xx 直接抛错让宿主把可用凭据标过期。现瞬态返回 `undefined`（保留旧值），只有 `invalid_grant`/401/403/404/409 等终局会话失效才抛 `signIn:"expired"`。
+- **`refreshLead` 固定值不符合短 TTL（J15）**：长 TTL 令牌提前 1h 刷新、短 TTL 令牌刷新过晚。现按 `min(TTL/3, 40min)` 且下限 60s 动态计算；`auth.refreshLead` 与 `loader.refreshLead` 同源。
+- **`getAuth` 抛错击穿所有钩子**：额度/签到/手动操作/loader 读凭据被异常打断。现统一结构化兜底：额度/签到/操作返回 `signIn:"kept"`，loader 返回 401 Response 带 `x-magpie-sign-in`。
+- **额度/签到缓存键不含网关 Key 指纹**：同 uid 换 Key 重登后回放旧 Key 的额度与签到态。现两者键为 `uid:sha256(gatewayKey)`。
+- **邀请链串行多花 1 RTT**：`authUsage` 与 `doCheckin` 都先等 credits/checkin 完成再发 invite 两 GET。现三条链并行发起，续期仍经 `renewFor` 单飞；`ensureInvite` 的 `/invite/code` 与 `/invite/list` 也并行。
+- **读 GET 失败推高写路径退避**：邀请 5xx/网络抖动给整个账号（含聊天）上冷却。现只读 GET 的 5xx 不再记失败，429/403/写请求仍共享护栏。
+- **402 欠费按原状态码透传**：网关 402 被宿主当不可重试错误。现归一为 429 + `retry-after:60` + credit 文案，避免指数重试撞死；所有 429 出口恒带 `retry-after`（钳到 1–60）。
+- **200 业务错误信封丢失文案**（`vendorErrorOf`）：分类对象没带 `message`，用户只看到「上游业务错误」占位。现分类结果统一带原文；额度/限流/会话失效分别落 429/401/403/502。
+- **本地护栏 429 文案缺 creditWords**：本地限流文案不含 `credit|余额|balance`，宿主按通用重试放大。现护栏 429 文案带 creditWords 并带 retry-after。
+- **设备签名 TypeError 泄漏**：非 Buffer/字符串 body（Stream）触发 Node `key.key must be of type string` 原始错误。现 bodyBytes 支持 string/Buffer/ArrayBuffer/TypedArray，其余按空流处理并生成合法签名头。
+- **SSE 只有空闲上限无总时长上限**：持续 data 帧可无限占用并发槽。现加 `SSE_TOTAL_MS=600_000`，到点断流补错误帧与 `[DONE]` 并取消上游 reader；首字节头超时从 300s 收到 120s。
+- **请求重写重复序列化（效率）**：`rewriteJsonBody` 无条件 stringify，`ensureStreamUsage` 与 mutator 形态不兼容。现 mutator 返回布尔变更标记，无变化直接返回原字符串（4MB 大 body 从 ~15ms 降到 ~1ms）。
+- **持久化等值重写（效率）**：`writeJson` 每次成功对话写两次盘。现内容与上次相同即跳过 rename；compact JSON 保持。
+- **错误页 6MB 正则阻塞事件循环 117ms**：`errorText` 先截断到 2048 再清洗，实测 <30ms。
+- **测试/自检**：新增 round14 共 23 用例；补 `scripts/check.mjs` 的 `magpie.summary`/engines/顶层能力/refreshLead/round14 回归。全量 **202/202 通过**，`CHECK PASS`，全仓无 U+FFFD。
+
 ## 0.1.13 — 第十二轮自检：在途守卫删除、续期响应形状止损、ops/home 形状闸、邀请负缓存、SSE 首 chunk 续期、错误体真断上游
 
 - **refresh-lock 旧代 finally 抹掉新代在途（🔴）**：0.1.12 较新优先路径下，更新一代覆盖 inflight 后，旧代完成的 `finally` 无条件 `inflight.delete(k)` 把新代在途抹掉 → 后来者误判无在途而双消耗一次性 token。现只删自己的在途（`inflight.get(k)?.promise === promise` 守卫）。探针：修复前 callsC=1（C 双消耗 B 代），修复后 callsC=0（C 并入 B 单飞）。

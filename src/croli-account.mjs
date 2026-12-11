@@ -101,14 +101,8 @@ async function requestJson(url, { method = "GET", key = "", body, form, fetchImp
   // 200 + 业务错误信封：不能当成功数据（否则签到报"没有任务"、续期卡死、封禁漏检）。
   const vendor = vendorErrorOf(data)
   if (vendor) {
-    const text = String(vendor.message)
-    // 0.1.11：与 fetchJson 同口径——补中文登录失效措辞与 invalid_api_key，200 信封鉴权错误可自愈。
-    if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
-      throw fail(text, 401, CODES.sessionExpired, { data })
-    }
-    if (/has been banned|user .*banned|账号.*封禁/i.test(text)) {
-      throw fail(text, 403, CODES.invalidRequest, { data })
-    }
+    const text = String(vendor.message ?? "上游业务错误")
+    if (vendor.signIn) throw Object.assign(new Error(text), { status: vendor.status, code: vendor.code, signIn: vendor.signIn, data })
     throw fail(text, vendor.status, vendor.code, { data })
   }
   return data
@@ -123,13 +117,16 @@ export function accountGuardState(auth) {
 /** 账户接口统一入口：先过护栏，成功清零退避，失败记封禁/退避。 */
 async function accountRequest(auth, url, opts = {}) {
   assertGuardAllowed(auth, { kind: opts?.method && opts.method !== "GET" ? "write" : "read" })
+  const isRead = String(opts.method ?? "GET").toUpperCase() === "GET"
   try {
     const data = await requestJson(url, opts)
     // A read success does not prove the paid/write path has recovered.
-    if (String(opts.method ?? "GET").toUpperCase() !== "GET") noteGuardSuccess(auth)
+    if (!isRead) noteGuardSuccess(auth)
     return data
   } catch (error) {
-    noteGuardFailure(auth, error)
+    // 0.1.14：只读 GET 的 5xx/网络抖动不得推高付费写路径的退避；
+    // 429/封禁仍然共享（上游明确限流/封号，两条路径一起停）。
+    if (!isRead || Number(error?.status) === 429 || Number(error?.status) === 403) noteGuardFailure(auth, error)
     throw error
   }
 }
@@ -137,6 +134,7 @@ async function accountRequest(auth, url, opts = {}) {
 /** 账户接口 401 是否「会话被上游拒绝」。 */
 export function isAccountSessionRejected(error) {
   if (!error) return false
+  if (error.signIn === "expired") return true
   const status = Number(error.status)
   if (status !== 401) return false
   const text = String(error.message ?? "").toLowerCase()
@@ -385,8 +383,10 @@ export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
   // 与「减请求、止损」护栏目的漂移。30s 内直接回退缓存/null，不再打已挣扎的上游。
   if (g.inviteFailAt && Date.now() - g.inviteFailAt < INVITE_FAIL_TTL_MS) return cached ?? null
   try {
-    const data = await accountRequest(auth, INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl })
-    const stats = await accountRequest(auth, INVITE_LIST_URL, { key: accountJwt(auth), fetchImpl }).catch(() => null)
+    const [data, stats] = await Promise.all([
+      accountRequest(auth, INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl }),
+      accountRequest(auth, INVITE_LIST_URL, { key: accountJwt(auth), fetchImpl }).catch(() => null),
+    ])
     const code = String(data?.code ?? data?.inviteCode ?? "").trim()
     if (!/^[A-Za-z0-9_-]{4,128}$/.test(code)) throw new Error("邀请码形状无效")
     const record = writeInviteCache(uid, {

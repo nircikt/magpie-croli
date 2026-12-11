@@ -36,7 +36,11 @@ export function errorResponse(message, status, code, extra = {}) {
   const { signIn, retryAfter, ...headers } = extra
   const out = { ...headers }
   if (signIn) out["x-magpie-sign-in"] = signIn
-  if (retryAfter) out["retry-after"] = String(retryAfter)
+  // O9：所有 429 出口恒带 Retry-After，避免宿主按各自默认退避二次撞限流。
+  if (Number(status) === 429) {
+    const n = Number(retryAfter)
+    out["retry-after"] = String(Number.isFinite(n) && n > 0 ? Math.min(60, Math.max(1, Math.floor(n))) : 60)
+  } else if (retryAfter) out["retry-after"] = String(retryAfter)
   return jsonResponse({ error: { message: text, type: code, code, status } }, status, out)
 }
 
@@ -102,7 +106,8 @@ export function errorText(body) {
     parts.push(typeof v === "object" ? JSON.stringify(v) : String(v))
   }
   if (!parts.length && body._text) {
-    parts.push(String(body._text).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 300))
+    // 0.1.14：先截断再正则——6MB HTML 错误页曾让全文正则阻塞事件循环 117ms。
+    parts.push(String(body._text).slice(0, 2048).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 300))
   }
   return parts.join(" · ").slice(0, 400)
 }
