@@ -71,6 +71,23 @@ export function readInviteCache(uid) {
   }
 }
 
+/** 缓存写失败时的回退记录：与 writeInviteCache 同形状（buildInviteUrl 单一来源 + nonNeg 闸门），
+ * 不让 g.inviteRecord 出现缺数值字段/内联拼 URL 的异形（0.1.24 形状一致性加固）。 */
+export function inviteFallbackOf(code, data, stats) {
+  const value = String(code ?? "").trim()
+  let url = ""
+  try { url = buildInviteUrl(value) } catch {}
+  return {
+    code: value,
+    url,
+    inviterRewardCredits: nonNeg(data?.inviterRewardCredits),
+    inviteeRewardCredits: nonNeg(data?.inviteeRewardCredits),
+    completedCount: nonNeg(stats?.completedCount ?? stats?.totalCount),
+    totalRewardCredits: nonNeg(stats?.totalRewardCredits),
+    updatedAt: Date.now(),
+  }
+}
+
 export function writeInviteCache(uid, value) {
   if (!value?.code) return null
   const record = {

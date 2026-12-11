@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.23 — 第二十三轮自检：签到对账 positivePoints finite≥0 闸门
+## 0.1.24 — 第二十四轮自检：邀请回退记录形状一致性加固
+
+- **本轮全面自检未发现新的功能性缺陷**。逐模块复核 oauth（PKCE S256/state 双验/畸形 URL 守卫/listen 窗口取消/unhandledRejection 兜底/expiresIn 上限/cleanRefreshToken）、croli（forwardRequest 全状态码分流/watchSseIdle 回拨重置与 sticky data/fetchCredits balance finite 闸/fetchLiveModels 去重形状闸/exchangeRelayKey endpoint 过滤/importDesktopKey exp 上限/classifyVendorError）、croli-account（withAccountSessionRecovery 较新优先单次重试/checkinToday creditsAwarded finite 闸/rewardOf·taskDone·findTask Array 归一/recordDailyConversation 未来日键守卫与按账号日合并/ensureInvite TTL+负缓存）、http（errorText 信封解包/readBody 超时 abort race/isBanned·isLoginBroken 精确）、guard/store/usage-cache/refresh-lock（代数闸+较新优先+只删自身在途）/quota（s/ms 阈值与 Date 上限/纯日期本地零点）/device-sign（DER base64url/负缓存）/status/account-name/invite/context/credential/index（authUsage 窗口 finite 闸+try/catch 降级/provider.models 静态合并/O7 空目录负缓存）均正确。
+- **唯一形状一致性加固（🟢 DRY）**：`ensureInvite` 缓存写失败回退记录原为内联 `{code, url:内拼, completedCount:0}`，缺 `inviterRewardCredits/inviteeRewardCredits/totalRewardCredits/updatedAt` 四字段且 URL 不走 `buildInviteUrl`，使 `g.inviteRecord` 可能出现异形。现提取 `inviteFallbackOf(code, data, stats)`（invite.mjs），与 `writeInviteCache` 同形状、`buildInviteUrl` 单一来源、`nonNeg` 闸门；ensureInvite 回退改用之。
+- **探针实证**：canonical 记录 7 键（code/completedCount/inviteeRewardCredits/inviterRewardCredits/totalRewardCredits/updatedAt/url），旧回退仅 3 键（缺 4 字段）。新 inviteFallbackOf 7 键齐全、completedCount/totalRewardCredits 取自 stats、url 走 buildInviteUrl；负数/Infinity/NaN/1e999 经 nonNeg 归 0；坏码 url 降级空串不抛。ensureInvite 正常路径返回 7 字段 canonical 形状。
+- **测试/自检**：新增 round24 共 4 用例（回退与 canonical 同形状/nonNeg 闸门/坏码降级/ensureInvite 正常路径形状）；`scripts/check.mjs` 纳入 round24。全量 **237/237 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.23 — 第二十三轮自检：签到对账 positivePoints finite≥0 闸门
 
 - **positivePoints 放行 Infinity（🟡 形状缺口）**：`src/checkin.mjs` 的 `positivePoints = Math.max(0, Math.floor(Number(value) || 0))`——`Math.max(0, Infinity)=Infinity`，故 Infinity/`1e999` 透传。reconcileCheckin 的 extraCredit 或账单 points 为 Infinity 时返回 `credit:Infinity`，经 JSON.stringify 变 null、文案显示「+Infinity」。与本仓 rewardOf/creditsAwarded/nonNeg 的 finite≥0 闸门口径不一致。现改 `const n = Math.floor(Number(value)); return Number.isFinite(n) && n >= 0 ? n : 0`。
 - **探针实证**：修复前 extraCredit Infinity → `{outcome:"claimed",credit:null,message:"额外奖励 +Infinity"}`；after points Infinity/1e999 → `credit:null`「+Infinity」。修复后均 `{outcome:"done",credit:0}`；合法 2.7→2、负 -5→0 保留口径。isPositiveGrant(Infinity) 由 true→false。

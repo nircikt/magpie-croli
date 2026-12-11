@@ -12,7 +12,7 @@ import { accountJwtOf, fingerprint, rawCredentialOf, uidOf } from "./credential.
 import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
 import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
 import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
-import { readInviteCache, writeInviteCache } from "./invite.mjs"
+import { inviteFallbackOf, readInviteCache, writeInviteCache } from "./invite.mjs"
 
 export const CLERK_TOKEN_URL = "https://clerk.croli.net/oauth/token"
 export const CREDITS_BASE = "https://ds.croli.net/credits"
@@ -404,7 +404,7 @@ export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
       completedCount: stats?.completedCount ?? stats?.totalCount,
       totalRewardCredits: stats?.totalRewardCredits,
     })
-    const out = record || { code, url: `https://www.croli.net/invite/?code=${code}`, completedCount: 0 }
+    const out = record || inviteFallbackOf(code, data, stats)
     g.inviteAt = Date.now()
     g.inviteRecord = out
     g.inviteFailAt = 0
