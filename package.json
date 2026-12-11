@@ -1,6 +1,6 @@
 {
   "name": "magpie-croli-plus",
-  "version": "0.1.35",
+  "version": "0.1.36",
   "description": "Croli provider for magpie: gateway passthrough with device signing, desktop sign-in import, browser OAuth, credits, daily check-in and daily-task settlement, invite links.",
   "type": "module",
   "main": "./index.mjs",

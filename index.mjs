@@ -481,7 +481,10 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       try {
         const result = await renewFor(auth)
         if (result && provider && Number.isFinite(Number(result.expires))) {
-          provider.refreshLead = Math.max(60_000, Math.min((Number(result.expires) - Date.now()) / 3, 40 * 60_000))
+          // 0.1.36：单一来源 refreshLeadFor——旧内联式缺 ttl<=0 守卫：续期耗时超过令牌 TTL 时
+          // (expires-now)/3 为负，Math.max(60_000, 负数) 落到 60s，宿主每 60s 反复续期，
+          // 每次消耗一枚一次性 refresh_token（token churn）。refreshLeadFor 对 ttl<=0 回 5min 兜底。
+          provider.refreshLead = refreshLeadFor(result)
         }
         return result
       } catch (error) {

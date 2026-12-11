@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.36
+- 修复 auth.refresh 钩子内 refreshLead 的重复逻辑漂移：钩子内联 `Math.max(60_000, Math.min((expires-now)/3, 40min))`，与 `refreshLeadFor`（0.1.30 起的单一来源）不同步——后者对 `ttl<=0` 返回 5min 兜底，前者缺该守卫，`Math.max(60_000, 负数)` 落到 **60 秒**。续期耗时超过令牌 TTL（极短 expires_in 或慢 relay 目录）时，宿主会每 60s 反复续期，每次消耗一枚一次性 refresh_token（token churn）。现改为 `provider.refreshLead = refreshLeadFor(result)`，删掉重复表达式。
+- 探针取证（端到端 mock：oauth token → relay 目录 → 身份链）：`expires_in=1s` + relay 延迟 1.5s 使续期返回时 `ttl=-505ms`，修复前 `refreshLead=60000ms`，修复后 `300000ms`；正常 `expires_in=3600s` 前后一致（`1199999ms ≈ ttl/3`，未回归）。
+- 本轮逐行复核 index.mjs 此前未读段（trackConversation 会话追踪、doCheckin、authHook 全量）与 refresh/renewFor 交互；顺带实测确认跨账号凭证合并闸生效（续期会话 JWT sub 与既有 uid 不一致时以 401 session_expired 拒绝，未降级）。无其他新缺陷。
+- 回归 round36（2 用例，含 1.2s 真实延迟复现 ttl<=0）。全量 294/294、CHECK PASS（round6-round36，31 文件）。已推 main。
 ## 0.1.35
 - 新增 `src/numeric.mjs`（`isNumericLike` / `creditAmount` / `creditCount`），把「金额/计数类数值的严格定型」集中一处：只放行有限数字与十进制数字字符串（"12"/"-3.5"/"1e3"），拒绝布尔、数组、对象、null、空串、十六进制串、"Infinity"/"NaN"。承接 0.1.34 在 fetchCredits 修过的同类缺口。
 - 修复三处积分/人数强转假成功（用户可见的虚假读数）：
