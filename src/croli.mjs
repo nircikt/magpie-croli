@@ -63,19 +63,23 @@ function deviceHeadersOrEmpty(input) {
  * 合法成功信封（code:200/"success"/"0"）不算错误。
  */
 function classifyVendorError(message, fallback) {
-  const text = String(message ?? "")
+  // 0.1.17：camelCase 错误码（QuotaExceeded/TooManyRequests/BillingHardLimitReached）在大小写边界插空格，
+  // 让字母-only 环视与「too many requests」等空格短语命中；全小写子串（accreditation/unbalanced）不受影响。
+  const text = String(message ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2")
   // A3/J16：200 信封里的额度/欠费错误归一 429 + credit 文案，避免网关 failRate 指数重试且不换号。
   // 0.1.15：裸 insufficient 会把 "insufficient permissions" 误归 429 额度（应落 502/403）。
   // 0.1.16：\b 词边界把下划线当 word 字符，quota_exceeded/credit_balance_exhausted 等漏判 502——
   // 改用字母-only 环视（下划线/数字不算字母，仍拒 accreditation/unbalanced 子串）；
   // 中文补 (额度|积分)(已)?(不足|耗尽|用尽|用完)（croli 用「积分」，旧表只有额度不足/已用尽）。
-  if (/余额|欠费|充值|(额度|积分)(已)?(不足|耗尽|用尽|用完)|(?<![A-Za-z])credits?(?![A-Za-z])|(?<![A-Za-z])balance(?![A-Za-z])|(?<![A-Za-z])quota(?![A-Za-z])|insufficient[ _-]?(quota|balance|credit|funds?)|rate.?limit|too many requests/i.test(text)) {
+  // 0.1.17：补 billing（OpenAI billing_hard_limit_reached）/arrearage（欠费英文）/throttl（节流词族）→ 429。
+  if (/余额|欠费|充值|(额度|积分)(已)?(不足|耗尽|用尽|用完)|(?<![A-Za-z])credits?(?![A-Za-z])|(?<![A-Za-z])balance(?![A-Za-z])|(?<![A-Za-z])quota(?![A-Za-z])|(?<![A-Za-z])billing(?![A-Za-z])|arrearage|throttl|insufficient[ _-]?(quota|balance|credit|funds?)|rate.?limit|too many requests/i.test(text)) {
     return { status: 429, code: CODES.rateLimited, retryAfter: 60 }
   }
   if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
     return { status: 401, code: CODES.sessionExpired, signIn: "expired" }
   }
-  if (/has been banned|user .*banned|账号.*封禁/i.test(text)) return { status: 403, code: CODES.invalidRequest }
+  // 0.1.17：account_deactivated 是账号级停用（不可重试），归 403 而非 502 指数重试。
+  if (/has been banned|user .*banned|账号.*封禁|deactivated/i.test(text)) return { status: 403, code: CODES.invalidRequest }
   return fallback
 }
 

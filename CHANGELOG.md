@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.16 — 第十六轮自检：额度错误分类词表回归修复
+## 0.1.17 — 第十七轮自检：错误分类词表 camelCase/节流/billing 补全
+
+- **camelCase 错误码漏判 502（🟠）**：0.1.16 的字母-only 环视对 `QuotaExceeded`/`CreditBalanceExhausted`/`BalanceExhausted`/`TooManyRequests`/`Throttling.RateQuota` 仍漏判（quota 后跟大写字母被环视拒绝，`too many requests` 需空格）。现在分类前对大小写边界插空格 `([a-z0-9])([A-Z])→$1 $2`，camelCase 与空格短语统一命中；全小写子串（accreditation/unbalanced）不受影响。探针：修复前 6 个 camelCase 词形 502，修复后全 429。
+- **节流词族缺口（🟠）**：`throttling`/`RequestThrottled`/`throttle` 从未入表 → 502 指数重试。现补 `throttl` 词族 → 429。
+- **billing/欠费英文缺口（🟠）**：OpenAI 真实额度码 `billing_hard_limit_reached`/`billing_not_active` 与欠费英文 `Arrearage` 漏判 502。现补 `billing`（字母-only 环视）/`arrearage` → 429。
+- **account_deactivated 误归 502（🟡）**：账号级停用是不可重试错误，落 502 会指数重试。现归 403。
+- **既有分类不回退**：`insufficient permissions`/`accreditation`/`unbalanced`/`context_length_exceeded` 仍 502；`quota_exceeded`/`积分不足`/`insufficient_quota`/`rate_limit` 仍 429；`invalid_token`/登录失效仍 401；封禁仍 403。
+- **测试/自检**：新增 round17 共 6 用例（camelCase/节流/billing-arrearage/deactivated/子串防护不回退/端到端 QuotaExceeded 429+retry-after+退避 15s）；`scripts/check.mjs` 纳入 round17。全量 **227/227 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.16 — 第十六轮自检：额度错误分类词表回归修复
 
 - **下划线额度词漏判 502（🔴，0.1.15 引入的回归）**：0.1.15 给 `credit/balance/quota` 加的 `\b` 词边界把下划线当 word 字符，`quota_exceeded`/`exceeded_quota`/`credit_exhausted`/`balance_exhausted`/`credit_balance_exhausted` 全部漏判成 502，宿主按通用错误指数重试而不走 429+retry-after。现改用字母-only 环视 `(?<![A-Za-z])…(?![A-Za-z])`：下划线/数字连接词正常命中，`accreditation`/`unbalanced` 等字母子串仍不误命中。探针：修复前 5 个下划线词形全 502，修复后全 429。
 - **中文积分/额度词形缺口（🟠）**：旧表只有 `额度不足|额度已用尽`，croli 实际用「积分」——`积分不足`/`积分耗尽`/`额度耗尽`/`额度用尽`/`积分已用完` 全漏判 502。现统一 `(额度|积分)(已)?(不足|耗尽|用尽|用完)`。探针：修复前 4 词形 502，修复后 429。
