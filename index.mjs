@@ -39,6 +39,7 @@ import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
 import { takeSseLines } from "./src/sse-lines.mjs"
+import { jsonBodyTextOf, stripModelPrefix } from "./src/request-rewrite.mjs"
 import { CODES, OFFICIAL_UA, isBanned } from "./src/http.mjs"
 
 const PROVIDER_NAME = "croli"
@@ -527,9 +528,15 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           let model = ""
           try {
             // 0.1.8：宿主传 Request 对象（init.body 缺省）时也要解析出 model，clone 不扰动原 body。
-            let bodyText = init?.body
-            if (bodyText === undefined && fetchInput instanceof Request) bodyText = await fetchInput.clone().text()
-            model = String(JSON.parse(bodyText || "{}")?.model || "")
+            // 0.1.42：字节体与字符串体同口径解码（jsonBodyTextOf 单一来源）。旧式 JSON.parse(Uint8Array)
+            // 被 String() 成 "123,34,…" 抛错吞掉 → model="" → 上报记成 "unknown"，真实模型名丢失。
+            let bodyText = jsonBodyTextOf(init?.body)
+            if (bodyText === null && fetchInput instanceof Request) bodyText = await fetchInput.clone().text()
+            const parsed = JSON.parse(bodyText || "{}")
+            // 0.1.42：上报口径与转发口径一致——剥掉 croli/ 前缀，否则上游按 "croli/gpt-6-luna"
+            // 记账而实际调用用的是 "gpt-6-luna"，模型名对不上。复用转发路径同一个 mutator。
+            stripModelPrefix(PROVIDER)(parsed)
+            model = String(parsed?.model || "")
           } catch {}
           // 0.1.7：只钩成功响应——499/502 等失败请求无真实对话，不合成首聊事件。
           if (!response.ok) return response

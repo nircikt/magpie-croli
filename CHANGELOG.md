@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.42
+- 修复首聊上报取 model 的两处口径漂移（0.1.41 只修了转发路径，上报路径同病）：
+  ① `JSON.parse(init.body)` 对 `Uint8Array` / `ArrayBuffer` 会被 `String()` 成 `"123,34,…"` 抛错吞掉 → `model=""` → `/ops/events` 记成 `"unknown"`，真实模型名丢失（`Buffer` 因 `toString` 是 utf8 侥幸可用，掩盖了缺口）。
+  ② 上报的 model 带 `croli/` 前缀，而转发路径已剥成裸 id → 上游按 `croli/gpt-6-luna` 记账、实际调用用 `gpt-6-luna`，模型名对不上。
+- 探针取证（驱动真实 `loader.fetch`，同时抓转发的 `init.body.model` 与 `/ops/events` 的 `metadata.model`）：修复前 string → 上报 `"croli/gpt-6-luna"`、Uint8Array → 上报 `"unknown"`、Buffer → `"croli/gpt-6-luna"`；修复后三种（含 ArrayBuffer）统一上报 `"gpt-6-luna"`，且与转发 model 逐字相等。
+- 修复：`index.mjs` 改用 0.1.41 的单一来源 `jsonBodyTextOf` 解码请求体（字节体/字符串同口径，`null` 时才回落 `Request.clone().text()`），并复用转发路径同一个 `stripModelPrefix(PROVIDER)` mutator 剥前缀——两条路径共用一套规则，不再各写一份。
+- 回归 round42（6 用例）：Uint8Array 不再记 unknown、ArrayBuffer 同口径、Buffer/字符串不回归、上报 model 与转发 model 完全一致（三形状）、Request 携带字节体仍取到 model、GET /models 不上报。全量 321/321、CHECK PASS（round6-round42，37 文件）。
+
 ## 0.1.41
 - 修复 `forwardRequest` 的 JSON 请求体改写只认 `typeof body === "string"`：宿主把请求体传成 `Uint8Array` / `Buffer` / `ArrayBuffer` 时整段跳过改写 —— `croli/` 模型前缀不剥（上游只认裸 id，`croli/gpt-6-luna` 直接查不到模型，调用失败）、`stream_options.include_usage` 也不补（token 用量上报丢失）。设备签名早在 0.1.14 就已接受字节体，两条路径口径不一致。
 - 探针取证（mock 上游回显 init.body，解码后看字段）：修复前 `string` → `model="gpt-6-luna" include_usage=true`，而 `Uint8Array / Buffer / ArrayBuffer` 三种全部 `model="croli/gpt-6-luna" include_usage=undefined`；修复后四种形状统一为 `model="gpt-6-luna" include_usage=true`，且字节体入参仍以 `Uint8Array` 出站（不改回字符串，零形状突变）。
