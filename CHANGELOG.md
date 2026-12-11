@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.18 — 第十八轮自检：网关 403 封禁判定与护栏同口径
+## 0.1.19 — 第十九轮自检：邀请统计 finite≥0 闸门 + 全模块复核
+
+- **邀请统计负数/Infinity 透传（🟡 形状缺口）**：`writeInviteCache` 用 `Number(x)||0` 放行负数（额度卡显示「已完成 -3 人」/负奖励积分），`Infinity` 经 `JSON.stringify` 变 null；`readInviteCache` 的 `number()` 同样接受负数。与本仓 `rewardOf`/签到 `creditsAwarded` 的 finite≥0 闸门口径不一致。现两侧统一用 `nonNeg`（finite 且 ≥0 否则归 0）。探针：修复前 `{inviterRewardCredits:-5, inviteeRewardCredits:Infinity, completedCount:-3}` 写回 `-5/null/-3`，修复后全 0；合法值 10/2 保留。
+- **全模块复核（无新缺口）**：本轮深读 request-rewrite/store/invite/context/checkin/usage-cache 与 index.mjs 工具及 auth 钩子、croli.mjs 的 watchSseIdle/fetchJson/fetchLiveModels/exchangeRelayKey/gatewayUrl。确认：请求改写保留显式 `include_usage:false`、剥前缀空串不写回；邀请输入解析拒非官方 host/token 形态；网关地址闸只放行 BASE origin+path；SSE 看门狗回拨重置/大帧续期/1MB cap sticky；usage-cache SWR 代数闸；签到对账保守差集。均无额外可落地缺口。
+- **测试/自检**：新增 round19 共 4 用例（写侧钳制/读侧损坏缓存钳制/邀请输入解析/请求改写保留）；`scripts/check.mjs` 纳入 round19。全量 **232/232 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.18 — 第十八轮自检：网关 403 封禁判定与护栏同口径
 
 - **403 封禁漏判致封禁号继续试探上游（🔴 合规缺口）**：`forwardRequest` 的 403 封禁分支用英文窄正则 `/has been banned|user .*banned/i`，只认「User has been banned」/「user …banned」；`Your account is banned`、中文「账号已被封禁」/「该账号被封」、裸 `banned` 全部漏判 → passthrough 403 但 `guard.banned` 不置位，后续请求继续打上游，破坏「封禁后全路径停打」的合规护栏核心目的。而账户侧 `noteGuardFailure` 走的 `isBanned` 认 `banned|封禁|被封`，两条路径口径分裂。现网关分支改用同一个 `isBanned(status, data)`。探针：修复前 5 个封禁词形仅 1 个置 banned，修复后 5/5 置 banned；设备签名 403（bad_signature）仍不误封；404 不置封禁；封禁后第二次请求本地 403 停打、上游 hits 恒 1。
 - **运行时热路径复核（无新缺口）**：refresh-lock（per-key 代数闸/较新优先/只删自己在途）、guard（滑窗/日预算/回拨 clamp/排队预算）、http（readBody 超时兜底/errorText 截断/isLoginBroken 模型级优先）、forwardRequest（hop-by-hop 头过滤/首字节自备时钟/200 信封与形状闸/SSE 折叠 chunk 序列/空闲看门狗/499 取消语义）均已硬化，本轮未发现额外可落地缺口。

@@ -9,6 +9,10 @@ import { readJson, writeJson } from "./store.mjs"
 import { join } from "node:path"
 import { cacheDir } from "./store.mjs"
 
+// 0.1.19：邀请统计与 rewardOf/签到 creditsAwarded 同口径——finite 且 ≥0，否则归 0。
+// 旧 Number(x)||0 放行负数（显示「已完成 -3 人」/负奖励），Infinity 经 JSON.stringify 变 null。
+const nonNeg = (value) => { const n = Number(value); return Number.isFinite(n) && n >= 0 ? n : 0 }
+
 export function buildInviteUrl(code) {
   const value = String(code ?? "").trim()
   if (!/^[A-Za-z0-9_-]{4,128}$/.test(value)) throw new Error("Croli 邀请码形状无效")
@@ -55,7 +59,7 @@ export function inviteCacheFile(uid) {
 export function readInviteCache(uid) {
   const cached = readJson(inviteCacheFile(uid), null)
   if (!cached || typeof cached !== "object" || !/^[A-Za-z0-9_-]{4,128}$/.test(String(cached.code ?? ""))) return null
-  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0)
+  const number = nonNeg
   return {
     code: String(cached.code),
     url: buildInviteUrl(cached.code),
@@ -71,10 +75,10 @@ export function writeInviteCache(uid, value) {
   if (!value?.code) return null
   const record = {
     code: String(value.code),
-    inviterRewardCredits: Number(value.inviterRewardCredits) || 0,
-    inviteeRewardCredits: Number(value.inviteeRewardCredits) || 0,
-    completedCount: Number(value.completedCount) || 0,
-    totalRewardCredits: Number(value.totalRewardCredits) || 0,
+    inviterRewardCredits: nonNeg(value.inviterRewardCredits),
+    inviteeRewardCredits: nonNeg(value.inviteeRewardCredits),
+    completedCount: nonNeg(value.completedCount),
+    totalRewardCredits: nonNeg(value.totalRewardCredits),
     updatedAt: Date.now(),
   }
   // 0.1.8：测试/探针进程不写真实缓存（与 guard 同款门控）。
