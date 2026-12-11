@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.17 — 第十七轮自检：错误分类词表 camelCase/节流/billing 补全
+## 0.1.18 — 第十八轮自检：网关 403 封禁判定与护栏同口径
+
+- **403 封禁漏判致封禁号继续试探上游（🔴 合规缺口）**：`forwardRequest` 的 403 封禁分支用英文窄正则 `/has been banned|user .*banned/i`，只认「User has been banned」/「user …banned」；`Your account is banned`、中文「账号已被封禁」/「该账号被封」、裸 `banned` 全部漏判 → passthrough 403 但 `guard.banned` 不置位，后续请求继续打上游，破坏「封禁后全路径停打」的合规护栏核心目的。而账户侧 `noteGuardFailure` 走的 `isBanned` 认 `banned|封禁|被封`，两条路径口径分裂。现网关分支改用同一个 `isBanned(status, data)`。探针：修复前 5 个封禁词形仅 1 个置 banned，修复后 5/5 置 banned；设备签名 403（bad_signature）仍不误封；404 不置封禁；封禁后第二次请求本地 403 停打、上游 hits 恒 1。
+- **运行时热路径复核（无新缺口）**：refresh-lock（per-key 代数闸/较新优先/只删自己在途）、guard（滑窗/日预算/回拨 clamp/排队预算）、http（readBody 超时兜底/errorText 截断/isLoginBroken 模型级优先）、forwardRequest（hop-by-hop 头过滤/首字节自备时钟/200 信封与形状闸/SSE 折叠 chunk 序列/空闲看门狗/499 取消语义）均已硬化，本轮未发现额外可落地缺口。
+- **测试/自检**：新增 round18 共 4 用例（封禁全词形/设备 403 不误封/404 不置封禁/封禁后本地停打 hits 恒 1）；`scripts/check.mjs` 纳入 round18。全量 **231/231 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.17 — 第十七轮自检：错误分类词表 camelCase/节流/billing 补全
 
 - **camelCase 错误码漏判 502（🟠）**：0.1.16 的字母-only 环视对 `QuotaExceeded`/`CreditBalanceExhausted`/`BalanceExhausted`/`TooManyRequests`/`Throttling.RateQuota` 仍漏判（quota 后跟大写字母被环视拒绝，`too many requests` 需空格）。现在分类前对大小写边界插空格 `([a-z0-9])([A-Z])→$1 $2`，camelCase 与空格短语统一命中；全小写子串（accreditation/unbalanced）不受影响。探针：修复前 6 个 camelCase 词形 502，修复后全 429。
 - **节流词族缺口（🟠）**：`throttling`/`RequestThrottled`/`throttle` 从未入表 → 502 指数重试。现补 `throttl` 词族 → 429。

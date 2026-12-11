@@ -6,7 +6,7 @@
 
 import { deviceSignHeaders } from "./device-sign.mjs"
 import { rawCredentialOf } from "./credential.mjs"
-import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
+import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
 import { BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
@@ -558,7 +558,10 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     if (response.status === 403 || response.status === 404) {
       const data = await readBody(response.clone(), { signal: hostSignal })
       const text = errorText(data)
-      if (response.status === 403 && /has been banned|user .*banned/i.test(text)) {
+      // 0.1.18：封禁判定与 guard/isBanned 同口径（banned|封禁|被封）——旧英文窄正则只认
+      // "User has been banned"/"user ...banned"，漏判 "Your account is banned"/中文封禁/裸 banned，
+      // 封禁号 passthrough 403 不置 banned，后续请求继续试探上游（破坏合规护栏核心目的）。
+      if (isBanned(response.status, data)) {
         markGuardBanned(auth)
         discardUpstream()
         return errorResponse(
