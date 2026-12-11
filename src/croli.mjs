@@ -11,6 +11,7 @@ import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-
 import { isModelUnserved } from "./status.mjs"
 import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
+import { takeSseLines } from "./sse-lines.mjs"
 import { assertGuardAllowed, markGuardBanned, noteGuardFailure, noteGuardSuccess, releaseChatSlot, takeChatSlot } from "./guard.mjs"
 
 export { BASE }
@@ -337,11 +338,11 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
   }
   if (hostSignal && !hostSignal.aborted) hostSignal.addEventListener("abort", onHostAbort, { once: true })
   const noteLines = (text) => {
-    pending += text
-    let idx
-    while ((idx = pending.indexOf("\n")) >= 0) {
-      const line = pending.slice(0, idx).replace(/\r$/, "")
-      pending = pending.slice(idx + 1)
+    // 0.1.40：与 trackConversation 共用 takeSseLines——SSE 行结束符有 CRLF / CR / LF 三种，
+    // 旧式只按 "\n" 切，裸 CR 流永远切不出完整行，lastDataAt 只能靠 dataInProgress 兜。
+    const { lines, rest } = takeSseLines(pending + text)
+    pending = rest
+    for (const line of lines) {
       dataInProgress = false // 完成一行，剩余 pending 是新行的开头
       if (!line.startsWith("data:")) continue
       const payload = line.slice(5).trim()

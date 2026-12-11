@@ -38,6 +38,7 @@ import { accountJwtOf, credentialKindOf, fingerprint, uidOf } from "./src/creden
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
+import { takeSseLines } from "./src/sse-lines.mjs"
 import { CODES, OFFICIAL_UA, isBanned } from "./src/http.mjs"
 
 const PROVIDER_NAME = "croli"
@@ -103,13 +104,11 @@ function trackConversation(response, onDone, signal) {
         try { if (hasContent(JSON.parse(payload))) sawContent = true } catch {}
       }
       const note = (text) => {
-        pending += text
-        let idx
-        while ((idx = pending.indexOf("\n")) >= 0) {
-          const line = pending.slice(0, idx).replace(/\r$/, "")
-          pending = pending.slice(idx + 1)
-          noteLine(line)
-        }
+        // 0.1.40：SSE 行结束符有 CRLF / CR / LF 三种（WHATWG 规范）。旧式只按 "\n" 切，
+        // 裸 CR 流切不出完整行，EOF 时整段多帧缓冲被当一行 JSON.parse 失败 → 首聊上报静默丢失。
+        const { lines, rest } = takeSseLines(pending + text)
+        pending = rest
+        for (const line of lines) noteLine(line)
       }
       const onAbort = () => {
         cancelled = true

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.40
+- 修复 SSE 行切分只认 `"\n"`，WHATWG SSE 规范允许 CRLF / CR / LF 三种行结束符。影响两条路径：
+  ① `trackConversation`（首聊上报）：裸 CR 流永远切不出完整行 → EOF 整段多帧缓冲当一行 `JSON.parse` 失败 → `sawContent` 恒 false → 首聊上报静默丢失。
+  ② `watchSseIdle`（空闲看门狗）：裸 CR 下 `pending` 永远以 `"data:"` 开头 → `dataInProgress` sticky true → keepalive 注释也续期空闲预算 → 半死流永不断开。
+- 探针取证：mock 裸 CR 流（`\r` 结尾），LF/CRLF opsHome=1 正常触发首聊，CR opsHome=0 静默丢失；看门狗 mock 一条 data 帧后纯 keepalive 的半死流（idleMs=120），旧版 streamIdle=false 未断开，新版 streamIdle=true 正确注入错误帧并补 [DONE]。
+- 修复：新建 `src/sse-lines.mjs` 单一来源 `takeSseLines(buffer)`（正则 `/\r\n|\r|\n/` 切行），`index.mjs` trackConversation 与 `src/croli.mjs` watchSseIdle 共用，消除口径漂移。
+- 回归 round40（6 用例）：takeSseLines 三结束符+partial+CRLF跨chunk+空串、裸CR首聊上报、LF/CRLF不回归、裸CR半死流按idleMs断开补错误帧、裸CR健康流不误杀。全量 309/309、CHECK PASS（35 文件）。已推 main。
 ## 0.1.39
 - 修复 `auth.refresh` 续期结果形状与登录/导入不一致：登录与桌面导入都经 `makeAuthResult`（带 `uid` + `accountId` 显示名），而 `refreshAccount` 只回 `{key,refresh,expires,metadata}`，`refresh` 钩子原样返回。宿主用续期结果覆盖账号记录后，**账号显示名（手机号打码/邮箱/昵称）与 uid 一起丢失**，GUI 退回哈希名，按 uid 的额度/签到/目录缓存键与护栏键随之漂移。
 - 探针取证（mock Clerk token + relay 目录）：修复前续期结果字段 `key,refresh,expires,metadata`，`uid=undefined`、`accountId=undefined`；修复后 `key,refresh,expires,metadata,uid,accountId`，`uid="r39-user"`、`accountId="138****8000"`，网关 Key 正常轮换 `csk_old → csk_new`。
