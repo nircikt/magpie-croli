@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.22 — 第二十二轮自检：vendor 信封封禁文案域对齐 isBanned
+## 0.1.23 — 第二十三轮自检：签到对账 positivePoints finite≥0 闸门
+
+- **positivePoints 放行 Infinity（🟡 形状缺口）**：`src/checkin.mjs` 的 `positivePoints = Math.max(0, Math.floor(Number(value) || 0))`——`Math.max(0, Infinity)=Infinity`，故 Infinity/`1e999` 透传。reconcileCheckin 的 extraCredit 或账单 points 为 Infinity 时返回 `credit:Infinity`，经 JSON.stringify 变 null、文案显示「+Infinity」。与本仓 rewardOf/creditsAwarded/nonNeg 的 finite≥0 闸门口径不一致。现改 `const n = Math.floor(Number(value)); return Number.isFinite(n) && n >= 0 ? n : 0`。
+- **探针实证**：修复前 extraCredit Infinity → `{outcome:"claimed",credit:null,message:"额外奖励 +Infinity"}`；after points Infinity/1e999 → `credit:null`「+Infinity」。修复后均 `{outcome:"done",credit:0}`；合法 2.7→2、负 -5→0 保留口径。isPositiveGrant(Infinity) 由 true→false。
+- **数值闸门系统排查**：grep 全仓 `||0`/`??0`/`Number(`/`isFinite`，确认 guard.num/quota/rewardOf/creditsAwarded/invite.nonNeg/oauth.expiresIn 均已 finite 闸；checkin.positivePoints 为最后一处 Math.max(0,…Number…) 放行 Infinity 的缺口。device-sign/refresh-lock/status/account-name 复核无新缺口。
+- **测试/自检**：新增 round23 共 4 用例（extraCredit 非有限归 0/账单 points 闸门与取整/isPositiveGrant/去重对账不回退）；`scripts/check.mjs` 纳入 round23。全量 **236/236 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.22 — 第二十二轮自检：vendor 信封封禁文案域对齐 isBanned
 
 - **classifyVendorError 封禁窄正则漂移（🟠 合规缺口）**：`src/croli.mjs` 的 200 业务错误信封分类器封禁分支仍用窄正则 `has been banned|user .*banned|账号.*封禁|deactivated`——正是 0.1.18 在网关 forwardRequest 修掉、但 vendor 信封路径漏改的同款。`Your account is banned`/`该账号被封`/裸 `banned` 等 200 信封封禁被归 502 瞬态，guard.noteGuardFailure 的 isBanned 须 403 故不置 banned，封禁号经账户路径（签到/首聊/邀请）继续试探上游，破坏合规护栏核心目的。现对齐 isBanned 文案域 `banned|封禁|被封|deactivated`。
 - **探针实证**：修复前 vendorErrorOf({error:{message}})：`Your account is banned`→502、`该账号被封`→502、`banned`→502（均漏判）；`User has been banned`/`账号已被封禁`/`account_deactivated`→403。修复后六词形全 403。非封禁不回退：`insufficient permissions`→502、`quota exceeded`→429、`unauthenticated`→401。账户路径集成：200「Your account is banned」信封 → checkinToday 抛 403、guard.banned=true、第二次本地停打 hits=1。

@@ -8,7 +8,11 @@ export function billKey(item) {
 }
 
 function positivePoints(value) {
-  return Math.max(0, Math.floor(Number(value) || 0))
+  // 0.1.23：finite≥0 闸门与本仓 rewardOf/creditsAwarded/nonNeg 同口径——
+  // 旧 Math.max(0, Math.floor(Number(value)||0)) 放行 Infinity（Math.max(0,Infinity)=Infinity），
+  // credit 经 JSON.stringify 变 null、文案显示 +Infinity。非有限/负数归 0。
+  const n = Math.floor(Number(value))
+  return Number.isFinite(n) && n >= 0 ? n : 0
 }
 
 export function isPositiveGrant(item) {
