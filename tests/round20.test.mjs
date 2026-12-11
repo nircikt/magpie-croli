@@ -1,7 +1,7 @@
 // tests/round20.test.mjs — 第二十轮自检回归（0.1.20）
 // 覆盖：oauth 坏形状 200 错误定型（status/code）、轮换 refresh_token 携带、
 // invalid_grant 终局码不回退、refreshAccount 坏形状自愈写回磁盘血缘。
-process.env.NODE_TEST_CONTEXT = "1"
+process.env.NODE_TEST_CONTEXT ||= "1"
 process.env.CROLI_DEVICE_KEY_DISABLE = "1"
 import { test } from "node:test"
 import assert from "node:assert/strict"

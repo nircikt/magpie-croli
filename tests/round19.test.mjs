@@ -1,6 +1,6 @@
 // tests/round19.test.mjs — 第十九轮自检回归（0.1.19）
 // 覆盖：邀请统计 finite≥0 闸门（写/读两侧）、邀请输入解析、请求改写保留 include_usage=false。
-process.env.NODE_TEST_CONTEXT = "1"
+process.env.NODE_TEST_CONTEXT ||= "1"
 process.env.CROLI_DEVICE_KEY_DISABLE = "1"
 import { test } from "node:test"
 import assert from "node:assert/strict"

@@ -1,7 +1,7 @@
 // tests/round24.test.mjs — 第二十四轮自检回归（0.1.24）
 // 覆盖：邀请回退记录 inviteFallbackOf 与 writeInviteCache 同形状（buildInviteUrl 单一来源 + nonNeg），
 // 消除 g.inviteRecord 缺数值字段/内联拼 URL 的异形；ensureInvite 正常路径形状不回退。
-process.env.NODE_TEST_CONTEXT = "1"
+process.env.NODE_TEST_CONTEXT ||= "1"
 process.env.CROLI_DEVICE_KEY_DISABLE = "1"
 import { test } from "node:test"
 import assert from "node:assert/strict"

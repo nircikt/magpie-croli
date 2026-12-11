@@ -9,13 +9,15 @@ import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
-import { BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
+import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
 import { assertGuardAllowed, markGuardBanned, noteGuardFailure, noteGuardSuccess, releaseChatSlot, takeChatSlot } from "./guard.mjs"
 
 export { BASE }
 
-export const CREDITS_BALANCE = `${"https://ds.croli.net/credits"}/v1/account/balance`
+// 0.1.25：credits 基址单一来源 context.CREDITS_BASE——旧内联字面量在上游域名迁移时会与
+// OPS/邀请等端点分裂（余额仍打旧域名）。与 BASE/RELAY_SEARCH 同源派生。
+export const CREDITS_BALANCE = `${CREDITS_BASE}/v1/account/balance`
 
 function fail(message, status, code) {
   return Object.assign(new Error(String(message)), { status, code })

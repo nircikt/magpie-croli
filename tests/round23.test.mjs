@@ -1,7 +1,7 @@
 // tests/round23.test.mjs — 第二十三轮自检回归（0.1.23）
 // 覆盖：签到对账 positivePoints finite≥0 闸门（Infinity/1e999/NaN 归 0，合法值保留），
 // 与全仓 rewardOf/creditsAwarded/nonNeg 同口径；去重对账不回退。
-process.env.NODE_TEST_CONTEXT = "1"
+process.env.NODE_TEST_CONTEXT ||= "1"
 process.env.CROLI_DEVICE_KEY_DISABLE = "1"
 import { test } from "node:test"
 import assert from "node:assert/strict"

@@ -1,7 +1,7 @@
 // tests/round21.test.mjs — 第二十一轮自检回归（0.1.21）
 // 覆盖：额度卡封禁判定统一走 isBanned（须 403 + 封禁文案，读 data 信封），
 // 非 403 瞬态错误文案偶含「banned/封禁」不得误显示永久封禁申诉文案。
-process.env.NODE_TEST_CONTEXT = "1"
+process.env.NODE_TEST_CONTEXT ||= "1"
 process.env.CROLI_DEVICE_KEY_DISABLE = "1"
 import { test } from "node:test"
 import assert from "node:assert/strict"

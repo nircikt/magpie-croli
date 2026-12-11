@@ -14,8 +14,10 @@ import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guar
 import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
 import { inviteFallbackOf, readInviteCache, writeInviteCache } from "./invite.mjs"
 
-export const CLERK_TOKEN_URL = "https://clerk.croli.net/oauth/token"
-export const CREDITS_BASE = "https://ds.croli.net/credits"
+// 0.1.25：上游基址单一来源 context.mjs——不再本地重复声明字面量（域名迁移时漂移）。
+import { CLERK_ISSUER, CREDITS_BASE } from "./context.mjs"
+export { CREDITS_BASE }
+export const CLERK_TOKEN_URL = `${CLERK_ISSUER}/oauth/token`
 export const OPS_HOME_URL = `${CREDITS_BASE}/v1/ops/home`
 export const OPS_CHECKIN_URL = `${CREDITS_BASE}/v1/ops/checkin`
 export const OPS_EVENTS_URL = `${CREDITS_BASE}/v1/ops/events`
