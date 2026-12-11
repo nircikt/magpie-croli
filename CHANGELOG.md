@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.21 — 第二十一轮自检：额度卡封禁判定统一 isBanned
+## 0.1.22 — 第二十二轮自检：vendor 信封封禁文案域对齐 isBanned
+
+- **classifyVendorError 封禁窄正则漂移（🟠 合规缺口）**：`src/croli.mjs` 的 200 业务错误信封分类器封禁分支仍用窄正则 `has been banned|user .*banned|账号.*封禁|deactivated`——正是 0.1.18 在网关 forwardRequest 修掉、但 vendor 信封路径漏改的同款。`Your account is banned`/`该账号被封`/裸 `banned` 等 200 信封封禁被归 502 瞬态，guard.noteGuardFailure 的 isBanned 须 403 故不置 banned，封禁号经账户路径（签到/首聊/邀请）继续试探上游，破坏合规护栏核心目的。现对齐 isBanned 文案域 `banned|封禁|被封|deactivated`。
+- **探针实证**：修复前 vendorErrorOf({error:{message}})：`Your account is banned`→502、`该账号被封`→502、`banned`→502（均漏判）；`User has been banned`/`账号已被封禁`/`account_deactivated`→403。修复后六词形全 403。非封禁不回退：`insufficient permissions`→502、`quota exceeded`→429、`unauthenticated`→401。账户路径集成：200「Your account is banned」信封 → checkinToday 抛 403、guard.banned=true、第二次本地停打 hits=1。
+- **系统排查内联重实现**：grep 全仓封禁/登录失效/数值闸门正则，确认 forwardRequest/guard/authUsage（0.1.21）均已走 isBanned；本轮补齐 classifyVendorError 最后一处。device-sign/refresh-lock/status 复核无新缺口。
+- **测试/自检**：新增 round22 共 3 用例（信封封禁全词形/非封禁不回退/账户路径置 banned 停打）；`scripts/check.mjs` 纳入 round22。全量 **235/235 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.21 — 第二十一轮自检：额度卡封禁判定统一 isBanned
 
 - **额度卡封禁判定漂移（🟠 一致性缺口）**：`authUsage` 用纯文案正则 `/banned|封禁|被封/i.test(reason.message)` 判封禁，未走 0.1.18 统一的 `isBanned(status, body)`（须 403 + 封禁文案、读 data 信封）。双向缺口：① 502/503/429 等瞬态错误文案偶含「banned/封禁」字样 → 误显示「账号已被上游封禁…模型调用与账户侧自动化均已停止」永久申诉文案，误导用户以为被封；② 真实 403 封禁若文案在 data 信封而 message 未扁平化 → 漏判。现统一 `isBanned(reason?.status, reason?.data ?? { message: reason?.message })`。
 - **探针实证**：502/503/429 含封禁字样 旧 inline=true（误判）→ 新=false；403 真实封禁（data 信封）旧 inline=false（漏判）→ 新=true；403 裸文案 两者均 false。usage 卡集成：502「banned word」→ 提示保留「模型调用不受影响」不含封禁申诉；403「User has been banned」→ 含「账号已被上游封禁」。

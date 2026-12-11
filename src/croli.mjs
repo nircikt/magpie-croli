@@ -79,7 +79,10 @@ function classifyVendorError(message, fallback) {
     return { status: 401, code: CODES.sessionExpired, signIn: "expired" }
   }
   // 0.1.17：account_deactivated 是账号级停用（不可重试），归 403 而非 502 指数重试。
-  if (/has been banned|user .*banned|账号.*封禁|deactivated/i.test(text)) return { status: 403, code: CODES.invalidRequest }
+  // 0.1.22：封禁文案域与 http.isBanned 对齐（banned|封禁|被封）+ deactivated——旧窄正则
+  // （has been banned|user .*banned|账号.*封禁）漏判 "Your account is banned"/"该账号被封"/裸 banned，
+  // 200 信封封禁被归 502 瞬态，guard 不置 banned，封禁号经账户路径继续试探上游（破坏合规护栏）。
+  if (/banned|封禁|被封|deactivated/i.test(text)) return { status: 403, code: CODES.invalidRequest }
   return fallback
 }
 
