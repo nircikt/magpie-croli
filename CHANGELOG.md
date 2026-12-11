@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.28 — 第二十八轮自检：trackConversation SSE 解析边缘与 renewFor 清理契约回归
+## 0.1.29 — 第二十九轮自检：refresh-lock clear 作废在途的并发合并缺陷修复
+
+- **真缺陷（🟠 并发正确性）**：`createRefreshLock.clear()` 只 bump 代数 + 删 done 回放，**不处理 inflight**。clear 作废旧在途后，若旧 promise 尚未 settle，新调用方在 inflight 合并分支直接 `return running.promise`，拿回被作废的旧凭据——代数闸只挡 done 放，挡不住 inflight 直返。round10 仅覆盖「settle 后 clear」，漏并发情形。
+- **复现（修复前）**：oldRun 在途 → clear → 并发 newRun → resolveOld(OLD)：`newRun.refresh=OLD, newCalls=0`（新调用方拿回作废凭据、新 fn 未跑）。
+- **修复**：inflight 条目记录创建代数 `gen`；合并分支与「较新优先」再合并均校验 `running.gen === curGen`，clear 后新调用方落下去跑自己的新一代 fn。修复后探针：`newRun.refresh=NEW, newCalls=1`，原在途调用方仍得 OLD（不受影响）；round10 19/19 无回归。生产调用点 catalogLock.clear 在 settle 后触发（对照情形），本修复补齐并发契约、消除潜在隐患。
+- **本轮深审小模块（无新缺陷）**：usage-cache（SWR pending 单飞、gen 作废、wait 超时 noop catch）、http（readBody 超时/abort 归一、errorText 先截断再正则、isBanned/isLoginBroken 精确判定）、credential（key 优先 access 兜底、uid 回退链）、store（同内容免写、原子替换、tmp 残骸清理）、status（设备/模型级错误分类不杀账号）、request-rewrite（剥前缀空串不写回、include_usage）、account-name（13 位 86 剥码、字符串 name 回退）、checkin（finite≥0 闸、差集对账）。
+- **测试/自检**：新增 round29 共 5 用例（clear 并发不拿旧凭据、同代单飞合并、较新优先、account-name 打码/回退、checkin 对账）；check.mjs 纳入 round29。全量 **272/272 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.28 — 第二十八轮自检：trackConversation SSE 解析边缘与 renewFor 清理契约回归
 
 - **本轮全面自检未发现新的功能性缺陷**。逐模块复核 index.mjs trackConversation SSE 解析（pending 缓冲跨块 CRLF 拼接、usage-only/[DONE]/多行 data 帧、EOF 残留帧收尾、非 SSE chat.completion 判定）、renewFor 回放清理（未来时间/过期项删除、正常项保留、仅成功续期后清理）、croli.mjs 300-495（gatewayUrl origin+路径闸、fetchJson 超时/网络归一、fetchCredits balance 预校验）与 523-688（forwardRequest 流式透传、watchSseIdle、errorResponse 归一）均正确。
 - **测试/自检**：新增 round28 共 3 用例，以源码契约探针锁定 SSE 解析与回放清理的不变量——① pending 累积+切行 strip `\r`+EOF 残留判；② hasContent 只认真实生成内容（usage-only 帧不计、`[DONE]` 跳过、choices 数组守卫、content 非空才计）；③ renewFor 清理条件（`v.at > now` 或 `v.at < cutoff` 删除，仅成功续期后执行）。`scripts/check.mjs` 纳入 round28。全量 **267/267 通过**，`CHECK PASS`，全仓无 U+FFFD。
