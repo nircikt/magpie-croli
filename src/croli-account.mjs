@@ -13,6 +13,7 @@ import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
 import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
 import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
 import { inviteFallbackOf, readInviteCache, writeInviteCache } from "./invite.mjs"
+import { creditAmount, isNumericLike } from "./numeric.mjs"
 
 // 0.1.25：上游基址单一来源 context.mjs——不再本地重复声明字面量（域名迁移时漂移）。
 import { CLERK_ISSUER, CREDITS_BASE } from "./context.mjs"
@@ -275,9 +276,9 @@ function taskDone(task) {
 
 function rewardOf(task) {
   const milestones = Array.isArray(task?.milestones) ? task.milestones : []
-  const n = Number(milestones.find((m) => Number(m?.index) === 0)?.credits ?? 0)
-  // 0.1.10：与 checkinToday 的 creditsAwarded 闸门同口径——坏形状/负数归 0，不让 credit=NaN 序列化成 null。
-  return Number.isFinite(n) && n >= 0 ? n : 0
+  // 0.1.10：与 checkinToday 的 creditsAwarded 闸门同口径——坏形状/负数归 0。
+  // 0.1.35：改用 numeric.creditAmount——旧 Number() 把 true→1、[5]→5 强转成合法奖励。
+  return creditAmount(milestones.find((m) => Number(m?.index) === 0)?.credits ?? 0)
 }
 
 /** 每日签到：先看任务状态，未签才 POST；返回 { outcome, credit, streak, message }。 */
@@ -294,8 +295,11 @@ export async function checkinToday(auth, { fetchImpl = fetch } = {}) {
     body: { taskId: task.id },
     fetchImpl,
   })
-  // 0.1.10：去掉 ??0——缺失 creditsAwarded 必须落到下方 finite 闸门抛 502，不能假成功 +0。
-  const credit = Number(result.creditsAwarded)
+  // 0.1.10：去掉 ??0——缺失 creditsAwarded 必须落到下方闸门抛 502，不能假成功 +0。
+  // 0.1.35：先定型再转换——旧 Number() 把 true→1、[9]→9 强转成合法积分，签到虚报 +1/+9。
+  const rawCredit = result.creditsAwarded
+  if (!isNumericLike(rawCredit) || Number(rawCredit) < 0) throw fail("签到响应缺少有效 creditsAwarded", 502, CODES.upstreamError)
+  const credit = Number(rawCredit)
   if (result.alreadyCheckedIn === true) {
     return { outcome: "done", credit: 0, streak: result.streak ?? undefined, message: `今日已签到 · 连续 ${result?.streak?.current ?? 0} 天` }
   }

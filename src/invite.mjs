@@ -4,6 +4,7 @@
 // 缓存只存可公开的 code / URL / 奖励统计，不存 token。
 
 import { fingerprint } from "./credential.mjs"
+import { creditAmount } from "./numeric.mjs"
 import { INVITE_PAGE, INVITE_HOSTS } from "./context.mjs"
 import { readJson, writeJson } from "./store.mjs"
 import { join } from "node:path"
@@ -14,7 +15,9 @@ const INVITE_PATHS = Object.freeze([INVITE_BASE_PATH, INVITE_BASE_PATH + "/"])
 
 // 0.1.19：邀请统计与 rewardOf/签到 creditsAwarded 同口径——finite 且 ≥0，否则归 0。
 // 旧 Number(x)||0 放行负数（显示「已完成 -3 人」/负奖励），Infinity 经 JSON.stringify 变 null。
-const nonNeg = (value) => { const n = Number(value); return Number.isFinite(n) && n >= 0 ? n : 0 }
+// 0.1.35：改用 numeric.creditAmount——旧 `Number(value)` 会把 true→1、[3]→3 强转成合法人数/奖励，
+// 「已完成 1 人」等虚假统计。只放行数字与十进制数字字符串。
+const nonNeg = (value) => creditAmount(value)
 
 export function buildInviteUrl(code) {
   const value = String(code ?? "").trim()

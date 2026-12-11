@@ -3,16 +3,17 @@
 // 签到接口直接回 creditsAwarded 时以它为准；只有拿到前后账单快照时才做差集，
 // 避免把历史账单算成今天的奖励，也避免重复计算一次性奖励。
 
+import { creditCount } from "./numeric.mjs"
+
 export function billKey(item) {
   return String(item?.bill_id || item?.biz_id || `${item?.created_at ?? ""}:${item?.points ?? 0}:${item?.event_name ?? ""}`)
 }
 
 function positivePoints(value) {
-  // 0.1.23：finite≥0 闸门与本仓 rewardOf/creditsAwarded/nonNeg 同口径——
-  // 旧 Math.max(0, Math.floor(Number(value)||0)) 放行 Infinity（Math.max(0,Infinity)=Infinity），
-  // credit 经 JSON.stringify 变 null、文案显示 +Infinity。非有限/负数归 0。
-  const n = Math.floor(Number(value))
-  return Number.isFinite(n) && n >= 0 ? n : 0
+  // 0.1.23：finite≥0 闸门与本仓 rewardOf/creditsAwarded/nonNeg 同口径。
+  // 0.1.35：改用 numeric.creditCount——旧 `Math.floor(Number(value))` 会把 true→1、[5]→5
+  // 强转成合法积分，签到对账凭空多出「+1/+5」虚假奖励。只放行数字与十进制数字字符串。
+  return creditCount(value)
 }
 
 export function isPositiveGrant(item) {

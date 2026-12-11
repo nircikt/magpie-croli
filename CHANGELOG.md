@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.35
+- 新增 `src/numeric.mjs`（`isNumericLike` / `creditAmount` / `creditCount`），把「金额/计数类数值的严格定型」集中一处：只放行有限数字与十进制数字字符串（"12"/"-3.5"/"1e3"），拒绝布尔、数组、对象、null、空串、十六进制串、"Infinity"/"NaN"。承接 0.1.34 在 fetchCredits 修过的同类缺口。
+- 修复三处积分/人数强转假成功（用户可见的虚假读数）：
+  - checkin.positivePoints：旧 `Math.floor(Number(v))` 让 `points:true → 1`、`points:[5] → 5`，签到对账凭空多出「+1/+5」奖励，`isPositiveGrant` 同样误判。改走 `creditCount`。
+  - invite.nonNeg：旧 `Number(v)` 让 `completedCount:true → 1`、`[3] → 3`，邀请卡显示「已完成 1 人」等虚假统计与奖励。改走 `creditAmount`。
+  - croli-account：`rewardOf` 改走 `creditAmount`；`checkinToday` 的 `creditsAwarded` 改为先定型再转换，`true/[9]` 等坏形状 502 拒绝，不再虚报「今日签到 +9 积分」。
+- 探针取证（mock 上游响应）：修复前 `points=true→credit 1`、`[5]→5`、`extraCredit=true→1`、`[3]→3`、邀请 `true→1`、`[3]→3`、`creditsAwarded=true→+1`、`[9]→+9`；修复后全部归 0 或 502，而合法值 `7`/`"7"`/`9`/`"9"`/`"4"` 照常。
+- 本轮同时复核 context.mjs、index.mjs 额度组装/目录/renewFor 余段与 oauth/desktop-import 异步路径，无其他新缺陷。
+- 回归 round35（4 用例）：numeric 定型矩阵、签到对账、邀请统计、checkinToday 严格闸。全量 292/292、CHECK PASS（round6-round35，30 文件）。已推 main。
 ## 0.1.34
 - 修复 fetchCredits 的 balance 假成功：`Number.isFinite(Number(data.balance))` 挡不住 JS 强转——`null/""/false/[] → 0`、`true → 1`、`[5] → 5` 都被当有效余额返回，额度卡显示「余额 0 积分」却非真实读数，与「缺少有效 balance 必抛有形状错误」契约相悖。改为先定型再转换：只放行有限数字与非空数字字符串（0 合法不误杀），null/undefined/空串/布尔/对象/数组一律 502 upstream_error。
 - 探针取证（mock 200 响应）：修复前 12 种输入中 7 种假成功（null、""、true、false、[]、[5] 等）；修复后仅 0、12、"12" 三种合法值放行，其余全部 502 + `额度接口缺少有效 balance`。
