@@ -4,10 +4,13 @@
 // 缓存只存可公开的 code / URL / 奖励统计，不存 token。
 
 import { fingerprint } from "./credential.mjs"
-import { INVITE_PAGE } from "./context.mjs"
+import { INVITE_PAGE, INVITE_HOSTS } from "./context.mjs"
 import { readJson, writeJson } from "./store.mjs"
 import { join } from "node:path"
 import { cacheDir } from "./store.mjs"
+
+const INVITE_BASE_PATH = new URL(INVITE_PAGE).pathname.replace(/\/+$/, "")
+const INVITE_PATHS = Object.freeze([INVITE_BASE_PATH, INVITE_BASE_PATH + "/"])
 
 // 0.1.19：邀请统计与 rewardOf/签到 creditsAwarded 同口径——finite 且 ≥0，否则归 0。
 // 旧 Number(x)||0 放行负数（显示「已完成 -3 人」/负奖励），Infinity 经 JSON.stringify 变 null。
@@ -34,7 +37,7 @@ export function parseCroliInviteInput(value) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     try {
       const parsed = new URL(raw)
-      if (parsed.protocol !== "https:" || !["www.croli.net", "croli.net"].includes(parsed.hostname) || !["/invite", "/invite/"].includes(parsed.pathname)) {
+      if (parsed.protocol !== "https:" || !INVITE_HOSTS.includes(parsed.hostname) || !INVITE_PATHS.includes(parsed.pathname)) {
         return { ok: false, reason: "邀请链接必须是 Croli 官方 https 邀请地址" }
       }
       code = String(parsed.searchParams.get("code") ?? "").trim()

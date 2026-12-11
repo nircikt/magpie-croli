@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.30
+- 修复邀请链接主机白名单与官网基址脱钩的漂移缺陷（round27 同族在 invite.mjs 复发）：`parseCroliInviteInput` 原内联裸主机名 `["www.croli.net","croli.net"]` 与 `INVITE_PAGE`/`WEBSITE` 各自独立，域名迁移后 `buildInviteUrl` 跟随新基址生成的官方链接会被自家解析器拒绝（「邀请链接必须是 Croli 官方 https 邀请地址」）。改由 `context.WEBSITE` 单一派生 `INVITE_HOSTS`（www 主机 + 去 www 裸域名），路径白名单由 `INVITE_PAGE.pathname` 派生。
+- 防漂移扫描补盲：round27 扫描正则要求 `https://` 前缀，漏掉 invite.mjs 的裸主机名字面量；round30 新增「src（除 context.mjs）无裸 `croli.net` 字面量」普查用例，堵住整类内联主机名漂移。
+- 深审 invite/desktop-import/device-sign/oauth/croli-account/guard/croli 余段：SWR 单飞、原子写回唯一 tmp、设备负缓存、OAuth loopback 收尾、护栏时钟回拨 clamp、SSE 看门狗续期、200 业务信封归一均无新缺陷。
+- 回归 round30（3 用例）：INVITE_HOSTS 派生、parse/build 往返一致 + 恶意子域/错误路径/非 https 拒绝、裸主机名普查。全量 275/275、CHECK PASS。已推 main。
 ## 0.1.29 — 第二十九轮自检：refresh-lock clear 作废在途的并发合并缺陷修复
 
 - **真缺陷（🟠 并发正确性）**：`createRefreshLock.clear()` 只 bump 代数 + 删 done 回放，**不处理 inflight**。clear 作废旧在途后，若旧 promise 尚未 settle，新调用方在 inflight 合并分支直接 `return running.promise`，拿回被作废的旧凭据——代数闸只挡 done 放，挡不住 inflight 直返。round10 仅覆盖「settle 后 clear」，漏并发情形。

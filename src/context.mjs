@@ -13,6 +13,12 @@ export const CLERK_CLIENT_ID = "znV4SkcUsY1AektQ"
 // 0.1.27：官网主页单一来源——index.mjs 登录入口 URL 不再内联（round25 防漂移扫描曾漏 index.mjs）。
 export const WEBSITE = "https://www.croli.net/"
 export const INVITE_PAGE = `${WEBSITE}invite/`
+// 邀请链接主机白名单由 WEBSITE 单一派生（www 主机 + 去 www 后的裸域名）——
+// 旧版 invite.mjs 内联 ["www.croli.net","croli.net"] 与 INVITE_PAGE 脱钩，域名迁移后
+// buildInviteUrl 生成的链接会被 parseCroliInviteInput 自拒（round30 修复）。
+export const INVITE_HOSTS = Object.freeze(
+  [new URL(WEBSITE).hostname, new URL(WEBSITE).hostname.replace(/^www\./, "")].filter((h, i, a) => a.indexOf(h) === i),
+)
 export const SDK = "@ai-sdk/openai-compatible"
 
 // 已确认不可服务的模型：不在 live 列表、直连 503。仅用于过滤，不参与展示。
