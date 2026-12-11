@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.12 — 第十一轮自检：inflight 较新优先、guard 时钟钳位、非 SSE body 兜底、refresh_token 定型、SWR 邀请自愈
+
+- **refresh-lock inflight 合并绕过较新优先（🔴）**：0.1.10 的 `minExpires` 闸只挡 done 回放，在途合并直接 `return running.promise` → 持更新凭据的调用方陪旧刷新失败（invalid_grant）或拿更旧值。现在途也记 `minExpires`：传入更新时等待旧刷新落地后复核，不满足即跑自己的 fn（单在途不变式保持，同代仍合并去重）。
+- **guard 远未来 lastSeenAt 永久锁死跨日预算（🔴）**：时钟前跳（或损坏存档）把 `lastSeenAt` 写成远未来后，回拨闸门 `now<lastSeenAt` 恒真 → 跨日重置永不触发，500 预算用尽后永久 429。现加载时与 cooldown 同款钳位 `lastSeenAt ≤ now+15min`，永久锁收敛为有界锁；正常回拨保护不变。
+- **forwardRequest 非 SSE 200 body 无超时兜底（🔴）**：0.1.11 修了 fetchJson/requestJson，但聊天转发第三条路径 `readBody(response.clone(), {signal: hostSignal})` 超时被吞成 `{}` 后原样放行半死 body → 宿主挂死 / 慢健康 JSON 丢折叠 / 慢错误信封假成功。现共享超时 signal（可配 `bodyTimeoutMs`，默认 30s），body 挂死/读失败 → 504 upstream_timeout 并 cancel 上游；另加形状闸：要流式但缺有效 `choices`（`{}`/`{_text}`/漏判信封）→ 502，不当正文放行。
+- **refresh_token 轮换坏形状静默毁掉自动续期（🔴）**：`String(data?.refresh_token ?? refreshToken)` 对 `""`/空白/对象不设防——空串让宿主 refresh 钩子返回 undefined 永久失去自愈，`"[object Object]"` 下次轮换发给上游 invalid_grant，而一次性旧 token 已被消耗不可恢复。现 `cleanRefreshToken` 定型：空/空白视同未轮换回退入参，非字符串抛有形状错误；`exchangeOAuthCode` 同口径。
+- **authUsage 邀请链 SWR 缓存命中路径不自愈**：0.1.11 的 `recoveredAuth` 只在 usageCache await loader（缓存未命中）时赋值；缓存命中 / SWR lastGood 立即返回时恒 null → 邀请链仍拿过期原始 auth，401 后邀请窗口静默消失。现 `ensureInvite` 独立包 `withAccountSessionRecovery`，不依赖 per-call recoveredAuth。
+- **首聊上报链无会话自愈**：loader fetch 钩子直调 `recordDailyConversation`，JWT 过期但网关 Key 有效时 /ops/home 401 不自愈 → 首聊奖励静默丢失＋每聊一次 401（checkin/usage/invite 均已自愈，唯独此链漏）。现同款包 `withAccountSessionRecovery`。
+- **startLoopback listen 窗口内取消永久挂起**：`finish()` 只 settle done 不 settle ready；listen 已调用但 'listening' 未 flush 时 abort → `server.close()` 抑制事件且无 'error' → `await ready` 永挂。现 finish 对 Error 同步 reject ready（导出 API 缺陷；当前装配未传 signal，属防御性收尾）。
+- **测试/自检**：新增 round12 共 13 用例（inflight 失败/更旧/同代对照/多更新调用方单飞、guard 钳位/正常对照、非 SSE 挂死 504＋形状闸 502＋健康折叠对照、refresh_token 四形状＋非字符串抛错、loopback 窗口取消、首聊自愈、SWR 邀请自愈），总计 167/167 通过；`scripts/check.mjs` 回归扩到 round6-round12。
+
 ## 0.1.11 — 第十轮自检：并发写回撕裂、fetchJson 超时/鉴权分类、大帧看门狗残留、浏览器登录无 sub
 
 - **并发 persistDesktopAuth 撕裂 auth.json（🔴）**：`tmp` 名仅含 `process.pid`，同进程跨实例续期/闸门窗口并发写互踩同一 tmp，写入交错后 rename 把撕裂内容落到客户端 `auth.json`，且多数调用仍返回 true（探针 12 轮 9 轮坏 JSON）。现 tmp 后缀加模块级自增计数＋`Date.now()`＋`randomBytes(4)`，每次调用唯一；失败仍 rm 清理。

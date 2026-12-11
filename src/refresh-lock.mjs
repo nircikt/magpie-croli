@@ -21,7 +21,23 @@ export function createRefreshLock({ replayMs = 60_000, now = Date.now } = {}) {
       const newerRequested = minExpires != null && cached?.value?.expires != null && Number(cached.value.expires) < Number(minExpires)
       if (cached && !newerRequested && now() >= cached.at && now() - cached.at < replayMs && (!cached.value?.expires || Number(cached.value.expires) > now())) return cached.value
       const running = inflight.get(k)
-      if (running) return running
+      if (running) {
+        // 0.1.12：inflight 合并也要「较新优先」——持更新一代凭据（minExpires 更新）的调用方不陪旧 refresh_token
+        // 一起回退/失败。等旧在途 settles 后重评：够新则复用，否则跑自己的 fn（更新一代 token，不存在同 token 双消耗）。
+        const inflightOlder = minExpires != null && running.minExpires != null && Number(running.minExpires) < Number(minExpires)
+        if (!inflightOlder) return running.promise
+        try {
+          const v = await running.promise
+          if (v && v.expires != null && Number(v.expires) >= Number(minExpires)) return v
+        } catch {}
+        // 旧在途 settle 后，同代更新的其它调用方可能已开新在途：再合并一次，
+        // 避免多个更新调用方各自跑 fn 双消耗同一枚一次性 refresh_token。
+        const again = inflight.get(k)
+        if (again && again !== running) {
+          const againOlder = minExpires != null && again.minExpires != null && Number(again.minExpires) < Number(minExpires)
+          if (!againOlder) return again.promise
+        }
+      }
       const myGen = gens.get(k) ?? 0
       const promise = (async () => {
         try {
@@ -36,7 +52,7 @@ export function createRefreshLock({ replayMs = 60_000, now = Date.now } = {}) {
           inflight.delete(k)
         }
       })()
-      inflight.set(k, promise)
+      inflight.set(k, { promise, minExpires: minExpires ?? null })
       return promise
     },
     clear(key) {

@@ -13,6 +13,16 @@ function base64url(buffer) {
   return Buffer.from(buffer).toString("base64url")
 }
 
+// 0.1.12：轮换出的 refresh_token 必须定型——空/空白视同未轮换回退入参（一次性 token 已消耗，
+// 保留旧值至少不毁形状）；非字符串垃圾抛有形状错误。否则 "" 让宿主 refresh 钩子返回 undefined
+// 永久失去自愈，"[object Object]" 下次轮换发给上游 invalid_grant（一次坏形状响应即永久掉登录）。
+function cleanRefreshToken(value, fallback) {
+  if (value == null) return fallback
+  if (typeof value !== "string") throw new Error("Clerk 响应 refresh_token 形状非法（非字符串）")
+  const trimmed = value.trim()
+  return trimmed ? trimmed : fallback
+}
+
 export function generatePkce() {
   const verifier = base64url(randomBytes(48))
   const challenge = base64url(createHash("sha256").update(verifier).digest())
@@ -68,7 +78,7 @@ export async function exchangeOAuthCode({ code, redirectUri, verifier, clientId 
     code_verifier: verifier,
   }, { fetchImpl })
   const accessToken = String(data?.access_token ?? "")
-  const refreshToken = String(data?.refresh_token ?? "")
+  const refreshToken = cleanRefreshToken(data?.refresh_token, "")
   const expiresIn = Number(data?.expires_in)
   if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
     throw new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in（0<x≤10年）")
@@ -89,7 +99,7 @@ export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}
   }
   return {
     accessToken,
-    refreshToken: String(data?.refresh_token ?? refreshToken),
+    refreshToken: cleanRefreshToken(data?.refresh_token, refreshToken),
     expiresIn,
   }
 }
@@ -107,6 +117,7 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
   let timer
   let finish
   let doneReject
+  let readyReject
   const onAbort = () => finish?.(doneReject, new Error("登录已取消"))
   const done = new Promise((resolve, reject) => {
     doneReject = reject
@@ -115,6 +126,9 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
       finished = true
       clearTimeout(timer)
       signal?.removeEventListener("abort", onAbort)
+      // 0.1.12：listen 窗口内被取消时 'listening' 被 server.close 抑制且无 'error'，
+      // ready 永不 settle → startLoopback 的 await ready 永久挂起。finish 同步 reject ready。
+      if (value instanceof Error) readyReject?.(value)
       fn(value)
       server.close(() => {})
     }
@@ -162,6 +176,7 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
   // wait() 返回同一个 promise，真实调用者仍会拿到错误。
   done.catch(() => {})
   const ready = new Promise((resolve, reject) => {
+    readyReject = reject
     server.once("error", reject)
     server.listen(0, "127.0.0.1", () => {
       settle = server.address().port

@@ -293,9 +293,12 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     } catch (reason) {
       creditResult = { status: "rejected", reason }
     }
+    // 0.1.12：邀请链自身包会话自愈——recoveredAuth 只在 usageCache await loader（缓存未命中）时赋值；
+    // 缓存命中 / SWR lastGood 立即返回时 recoveredAuth 恒 null，邀请链仍拿过期原始 auth → 401 静默消失。
+    // 给 ensureInvite 独立 withAccountSessionRecovery，不依赖 per-call recoveredAuth（与 checkin/usage 对称）。
     const inviteResult = await (option("invite", false)
-      ? ensureInvite(recoveredAuth ?? auth, { fetchImpl: hostFetch }).then(
-          (value) => ({ status: "fulfilled", value }),
+      ? withAccountSessionRecovery(recoveredAuth ?? auth, (current) => ensureInvite(current, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then(
+          (r) => ({ status: "fulfilled", value: r.value }),
           () => ({ status: "fulfilled", value: null }),
         )
       : Promise.resolve({ status: "fulfilled", value: null }))
@@ -473,7 +476,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           // 0.1.9：宿主用 Request 对象携带 signal（init 无 signal）时也要感知取消，
           // 否则取消后克隆流读完仍合成首聊事件。与 forwardRequest 的 hostSignal 归一化一致。
           const hostSignal = init?.signal ?? (fetchInput instanceof Request ? fetchInput.signal : null)
-          return trackConversation(response, () => recordDailyConversation(fresh, model, { fetchImpl: hostFetch }), hostSignal)
+          // 0.1.12：首聊上报链也包会话自愈（与 checkin/usage/invite 对称）——JWT 过期但网关 Key 有效时，
+          // 旧实现直调 recordDailyConversation 命中 /ops/home 401 不自愈 → 首聊奖励静默丢失 + 每聊一次 401。
+          return trackConversation(response, () => withAccountSessionRecovery(fresh, (current) => recordDailyConversation(current, model, { fetchImpl: hostFetch }), { renew: renewFor, fetchImpl: hostFetch }).then((r) => r.value), hostSignal)
         },
       }
     },

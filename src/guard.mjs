@@ -89,6 +89,10 @@ export function guardOf(auth) {
       // 0.1.8 时钟回拨：加载时把冷却 clamp 到 now+cap，落盘的未来 cooldownUntil 不跨重启锁 N 小时。
       const nowMs = Date.now()
       g.cooldownUntil = Math.min(g.cooldownUntil, nowMs + BACKOFF_CAP_MS)
+      // 0.1.12：lastSeenAt 同款 clamp——远未来（时钟前跳恢复 / 损坏存档 1e308）曾让 rolledBack 恒真、
+      // 跨日预算门（takeChatSlot 的 at>=lastSeenAt）永久关闭 → 累计 500 次后账号永久本地 429 自 DoS。
+      // clamp 到 now+cap 保留适度回拨防双花，把永久锁收敛为至多 cap 的有界锁（与 cooldown 口径对称）。
+      g.lastSeenAt = Math.min(g.lastSeenAt, nowMs + BACKOFF_CAP_MS)
       const rolledBack = nowMs < g.lastSeenAt
       // 自然日切换：预算自动归零，但封禁态永久保留；回拨跨日不清零（防双花）。
       if (g.dayKey !== localDayKey() && !rolledBack) {

@@ -390,7 +390,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
  * OpenAI 兼容请求直通：只改鉴权、模型前缀与 stream usage，
  * messages / system / tools 保持原样；Response 原样交回，不读流。
  */
-export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, idleMs = SSE_IDLE_MS, headMs = HEAD_TIMEOUT_MS } = {}) {
+export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, idleMs = SSE_IDLE_MS, headMs = HEAD_TIMEOUT_MS, bodyTimeoutMs = 30_000 } = {}) {
   let key
   let url
   try {
@@ -516,8 +516,22 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     // 否则错误被当正文吞、provider test 假成功。
     const ctype = String(response.headers.get("content-type") ?? "").toLowerCase()
     if (response.ok && !ctype.includes("text/event-stream")) {
-      // readBody 返回已解析对象（失败时为 {_text}）；要原始文本需从 clone 读。
-      const data = await readBody(response.clone(), { signal: hostSignal })
+      // 0.1.12：非 SSE 200 的 body 阶段也要超时兜底——readBody 默认 30s 把超时吞成 {} 后原样放行，
+      // 半死 body 挂死宿主 / 慢 body 丢折叠 / 慢错误信封假成功（fetchJson/requestJson 之外的第三条独立路径）。
+      // 共享超时 signal：body 挂死/读失败抛出 → 504 并 cancel 上游，绝不 fall through 放行半死 body。
+      const bodySignal = AbortSignal.timeout(bodyTimeoutMs)
+      let data
+      try {
+        data = await readBody(response.clone(), { timeoutMs: bodyTimeoutMs + 1_000, signal: bodySignal })
+      } catch (error) {
+        if (hostSignal?.aborted) return errorResponse("请求已取消", 499, CODES.aborted)
+        try { response.body?.cancel?.() } catch {}
+        return errorResponse(`Croli 网关响应体超时或读取失败：${error?.message ?? error}`, 504, CODES.upstreamTimeout)
+      }
+      if (hostSignal?.aborted) {
+        try { response.body?.cancel?.() } catch {}
+        return errorResponse("请求已取消", 499, CODES.aborted)
+      }
       const vendor = vendorErrorOf(data)
       if (vendor) {
         return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)
@@ -528,6 +542,12 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       // 否则 AI SDK 读 delta 为空 → 空回复（link-assistant/formal-ai#604 同款坑）。
       let wantsStream = false
       try { wantsStream = JSON.parse(String(body ?? "{}"))?.stream === true } catch {}
+      // 0.1.12 形状闸：要流式但上游非流式 body 缺有效 choices（{}/{_text}/漏判的错误信封）→ 502，
+      // 不把空响应当正文放行（堵住慢错误信封假成功 / provider test 假绿）。
+      if (wantsStream && (!data || typeof data !== "object" || !Array.isArray(data.choices))) {
+        try { response.body?.cancel?.() } catch {}
+        return errorResponse(`Croli 上游回非流式响应但缺少有效 choices：${errorText(data) || "空响应"}`, 502, CODES.upstreamError)
+      }
       if (wantsStream && data && typeof data === "object" && Array.isArray(data.choices)) {
         // 0.1.10：按 choice.index 写帧（n>1 不再合并/覆盖 finish_reason）；保留 reasoning_content。
         const chunk = (delta, finishReason = null, index = 0) => `data: ${JSON.stringify({
