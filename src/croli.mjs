@@ -267,8 +267,15 @@ export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now, ti
     throw fail("额度查询会话已过期；保存的 API Key 仍可继续调用", 401, CODES.sessionExpired)
   }
   const data = await fetchJson(CREDITS_BALANCE, { key: jwt, fetchImpl, ...(timeoutMs ? { timeoutMs } : {}) })
-  const balance = Number(data.balance)
-  if (!Number.isFinite(balance)) throw fail("额度接口缺少有效 balance", 502, CODES.upstreamError)
+  // 0.1.34：只靠 Number.isFinite(Number(x)) 挡不住 JS 强转假成功——null/""/false/[] → 0、
+  // true → 1、[5] → 5 都被当成有效余额，额度卡显示「余额 0 积分」却并非真实读数，
+  // 违反本函数「缺少有效 balance 必抛有形状错误」契约。只放行有限数字与非空数字字符串；
+  // null/undefined/空串/布尔/对象/数组一律拒绝（0 是合法余额，不能被误杀）。
+  const rawBalance = data.balance
+  if (rawBalance == null || rawBalance === "" || typeof rawBalance === "boolean" || typeof rawBalance === "object" || !Number.isFinite(Number(rawBalance))) {
+    throw fail("额度接口缺少有效 balance", 502, CODES.upstreamError)
+  }
+  const balance = Number(rawBalance)
   const trial = data.trial && typeof data.trial === "object" ? data.trial : null
   return {
     balance,

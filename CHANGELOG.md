@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.34
+- 修复 fetchCredits 的 balance 假成功：`Number.isFinite(Number(data.balance))` 挡不住 JS 强转——`null/""/false/[] → 0`、`true → 1`、`[5] → 5` 都被当有效余额返回，额度卡显示「余额 0 积分」却非真实读数，与「缺少有效 balance 必抛有形状错误」契约相悖。改为先定型再转换：只放行有限数字与非空数字字符串（0 合法不误杀），null/undefined/空串/布尔/对象/数组一律 502 upstream_error。
+- 探针取证（mock 200 响应）：修复前 12 种输入中 7 种假成功（null、""、true、false、[]、[5] 等）；修复后仅 0、12、"12" 三种合法值放行，其余全部 502 + `额度接口缺少有效 balance`。
+- 本轮逐行复核此前未深查的 context.mjs（liveModelEntry 已知模型返极简条目、由 index.mjs `{...fallback[id], ...model}` 补全，无能力丢失）与 index.mjs 额度组装/目录/renewFor 余段；异步形状探针（mock fetch × 26 种上游响应 × fetchCredits/fetchLiveModels/exchangeRelayKey/liveModelEntry）零非有形状错误——无其他新缺陷。
+- 回归 round34（3 用例）：坏形状余额全拒且有形状错误、合法余额不误杀、trial 坏形状不牵连 balance。全量 288/288、CHECK PASS（round6-round34，29 文件）。已推 main。
 ## 0.1.33
 - 修复 quota.usage 的 null 兜底缺口：`usage({...} = {})` 的参数默认值只兜 `undefined`，不兜 `null`——`usage(null)` 在解构处抛裸 TypeError（非 QuotaShapeError），违反本模块「导出构造器对任意输入归一或抛有形状错误」的契约，且与同模块 `usageWindow(input ?? {})` 的口径不一致。改为 `usage(input = {})` + `const {...} = input ?? {}`，与 usageWindow 对齐。usage 为导出 API（index.mjs 重导出，当前无内部 null 调用点，属潜在缺陷）。
 - 新增「契约完备性」回归矩阵（round33）：28 个敌意输入（null/0/NaN/±Infinity/数组/坏信封/超长串/嵌套）× 19 个导出纯函数，断言只返回声明形状或抛本模块有形状错误，不得抛裸 TypeError/RangeError；另测 usageWindow 对 8 个极端时间串（含 Date 上界 275760-09-13）只抛 QuotaShapeError。该矩阵即本轮发现缺陷的取证工具，固化为常驻测试防回归。
