@@ -13,6 +13,7 @@
 //
 // ⚠ 入口只导出 CroliPlusPlugin 与 _internal。多导出一个函数，magpie 会把它当成第二个插件。
 
+import { readFileSync } from "node:fs"
 import { PROVIDER, MODEL_SPECS, staticModels } from "./src/context.mjs"
 import {
   BASE,
@@ -39,12 +40,13 @@ import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
 
-const PROVIDER_NAME = "Croli"
+const PROVIDER_NAME = "croli"
 // 动态目录缓存：成功回放 10 分钟、失败 30 秒内不再打上游（宿主每次展开列表都会问一次）。
 const catalogLock = createRefreshLock({ replayMs: 10 * 60_000 })
 const catalogFailAt = new Map()
-const ICON =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%230f766e'/%3E%3Ccircle cx='128' cy='128' r='72' fill='none' stroke='%23f0fdfa' stroke-width='20'/%3E%3Ccircle cx='128' cy='128' r='16' fill='%23f0fdfa'/%3E%3C/svg%3E"
+// icon 单一来源：package.json 的 magpie.icon（0.1.4 起为官网 alligator-mark.png）。
+// auth.icon 优先级高于 magpie.icon，硬编码旧 SVG 会把官网图标盖掉。
+const ICON = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).magpie?.icon ?? ""
 
 function makeAuthResult({ access, refresh, expires, metadata, uid }) {
   // 铁律：凭据放顶层 key（不是 access），type:"success" 最后写防被展开覆盖。

@@ -24,10 +24,17 @@ ok(typeof pkg.magpie?.providers?.croli?.id === "string", "magpie.providers.croli
 ok(Number.isInteger(pkg.magpie?.maxConcurrency) && pkg.magpie.maxConcurrency >= 1, "maxConcurrency 为正整数")
 
 const icon = String(pkg.magpie?.icon ?? "")
-ok(icon.startsWith("data:image/svg+xml"), "icon 是内联 SVG")
-const svg = decodeURIComponent(icon.replace(/^data:image\/svg\+xml,?/, ""))
-ok(svg.trim().startsWith("<svg") && svg.includes("</svg>"), "icon 是合法闭合 SVG")
-ok(!/<script/i.test(svg), "icon 无脚本")
+// 0.1.4 起 icon 用官网 alligator-mark.png 的 PNG data URI；兼容旧的内联 SVG。
+if (icon.startsWith("data:image/png;base64,")) {
+  const buf = Buffer.from(icon.slice("data:image/png;base64,".length), "base64")
+  ok(buf.length > 0 && buf.length <= 1_048_576, "icon PNG ≤1MB")
+  ok(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "icon 是合法 PNG magic")
+} else {
+  ok(icon.startsWith("data:image/svg+xml"), "icon 是内联 SVG 或官网 PNG")
+  const svg = decodeURIComponent(icon.replace(/^data:image\/svg\+xml,?/, ""))
+  ok(svg.trim().startsWith("<svg") && svg.includes("</svg>"), "icon 是合法闭合 SVG")
+  ok(!/<script/i.test(svg), "icon 无脚本")
+}
 
 console.log("entry")
 const entry = await import(pathToFileURL(join(root, "index.mjs")).href)

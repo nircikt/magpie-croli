@@ -1,6 +1,6 @@
 {
   "package": "magpie-croli-plus",
-  "name": "Croli 积分工作台 Croli Credits Studio",
+  "name": "croli",
   "providers": [
     "croli"
   ],

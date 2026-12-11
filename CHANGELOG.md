@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 — 改名 croli + 官网图标
+
+- 插件显示名 `Croli 积分工作台 Croli Credits Studio` → `croli`（`package.json magpie.name`、`registry-entry.json name`、`index.mjs PROVIDER_NAME` 三处同步；provider id `croli` 与凭据不变）。
+- 卡片图标换成官网 favicon `/alligator-mark.png`（PNG data URI 内嵌，17.8KB 原图存 `assets/croli-mark.png`）；`index.mjs` 的 `auth.icon` 改为读 `package.json magpie.icon` 单一来源（原先硬编码旧 SVG，因 auth.icon 优先级更高会盖掉官网图标）；`scripts/check.mjs` 的 icon 校验同步支持 PNG magic + ≤1MB。
+
 ## 0.1.3 — 三次全面自检（两份独立审计，14 项确认修复 + 6 项回归）
 
 **P1（会破坏防封持久化 / 造成空回复）**
