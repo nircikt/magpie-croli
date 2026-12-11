@@ -11,10 +11,17 @@ import { readFileSync } from "node:fs"
 const idx = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
 
 test("0.1.28：trackConversation pending 缓冲跨块 CRLF 拼接——跨块 data 行不丢真实内容", () => {
-  // 实现契约：note 累积 pending，按 \n 切行、strip \r 后逐行 noteLine——
-  // 单块内没有完整换行的 data 行必须留在 pending，由下一块或 EOF 收尾处理。
-  assert.match(idx, /const note = \(text\) => \{\s*pending \+= text\s*let idx\s*while \(/, "note 累积 pending")
-  assert.match(idx, /pending\.slice\(0, idx\)\.replace\(\/\\r\$\/, ""\)/, "切行 strip \\r")
+  // 实现契约（0.1.40 起）：note 把 pending 交给单一来源 takeSseLines 切行，
+  // 未凑齐行结束符的 data 行留在 rest 里，由下一块或 EOF 收尾处理。
+  assert.match(
+    idx,
+    /const \{ lines, rest \} = takeSseLines\(pending \+ text\)\s*pending = rest\s*for \(const line of lines\) noteLine\(line\)/,
+    "note 累积 pending 并交单一来源切行",
+  )
+  // 0.1.40：切行口径移到 src/sse-lines.mjs，守卫随行结束符契约（旧式只切 \n 会丢裸 CR 行）。
+  const sse = readFileSync(new URL("../src/sse-lines.mjs", import.meta.url), "utf8")
+  assert.match(sse, /const EOL = \/\\r\\n\|\\r\|\\n\//, "行结束符 CRLF/CR/LF 三形态单一来源")
+  assert.match(sse, /rest = rest\.slice\(match\.index \+ match\[0\]\.length\)/, "行结束符被消费，partial 留在 rest")
   assert.match(idx, /if \(pending\.trim\(\)\) noteLine\(pending\.replace\(\/\\r\$\/, ""\)\)/, "EOF 残留 pending 也要判")
 })
 
