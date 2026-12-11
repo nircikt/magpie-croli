@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.48
+- **`usageWindow` 六处数值入口口径统一**（`src/quota.mjs`）：`balance` / `used` / `amount` / `limit` / `runsOut` / `span` 全部改走 `numeric.isNumericLike` 单一判据，新增内部 `numericOrThrow(value, message)`（坏形状抛 `QuotaShapeError`，合法则 `Number()` 定型）。`toIso` 的数字字符串分支也从 `/^\d+$/` 改为 `isNumericLike`，与数值入口同口径。
+- **修掉的两套矛盾口径**（探针实证，修复前 → 修复后）：
+  - 旧 `balance`/`runsOut` 走裸 `Number(x)` + `Number.isFinite`：`balance:true → 1`、`balance:[5] → 5`、`balance:null/""/"  "/[] → 0`、`runsOut:true → 1`、`runsOut:[5] → 5` 全被洗成合法读数。**`balance:0` 在宿主 usage 契约里等于「已用尽」**，会污染卡片与智能路由排序。修复后这 8 种坏形状一律抛 `QuotaShapeError`。
+  - 旧 `used`/`amount`/`limit`/`span` 走 `Number.isFinite(原值)`：反而**拒掉数字字符串** `used:"20"` / `limit:"100"`，而同函数的 `balance:"12"` 与 `toIso("1760000000")` 却接受——同一构造器自相矛盾。修复后 `used:"20" limit:"100" amount:"20"` → `20/100/20`，`used:"1e2"` → `100`，`span:"20"` → `20`，`runsOut:"20"` → `20`。
+- **可达性判定（不夸大）**：查了全部 4 个生产调用点——`index.mjs:331` 先用 `Number.isFinite` 卡 `trial.used/dailyLimit`；`index.mjs:346` 的 `value.balance` 已被 0.1.44 的 `creditAmount` 定型；invite 窗口 `used: 0` 是字面量；提示窗口走 `String(message)`。**故本项当前不可达，属防御纵深缺口 + 与 `numeric.mjs` 的口径漂移，不是活 bug**。危险在于 `usageWindow` 是导出构造器、模块契约写着「坏形状必抛/归一」——日后任何调用点直接喂上游原值就会造出 `balance:0`（显示已用尽）或 `balance:1`。
+- **既有取舍一律不动**（回归逐项锁住）：`used` 负数仍夹到 0（`-5` 与 `"-5"` 同口径）、`balance` 负数仍保留（`-3`）、显式 `balance:0` 仍合法（与坏形状洗成 0 区分）、`amount` 必须与 `limit` 成对、`span` 坏形状仍**静默忽略**（可选字段不必抛）、`textOnly`/`aside` 分支语义不变、`resetsAt` 巨数/NaN/0/负数仍降级缺省、坏时间串仍抛 `QuotaShapeError`。
+- **改前取证**：先 grep 全部测试确认**无既有断言要求字符串 `used`/`limit` 必抛**；`round33` 的 HOSTILE 矩阵只校验「若抛则必须是 `QuotaShapeError`」与「不得抛裸 TypeError/RangeError」，故 `{balance:null}` 由「接受 0」变为「抛 QuotaShapeError」不破坏该矩阵。
+- 回归 round48（9 用例）：balance 15 种坏形状必抛 + 合法形状与取舍不变、used/amount/limit 数字字符串接受、三字段坏形状必抛 + 成对约束、runsOut 坏形状必抛、span 同口径且保持静默忽略、toIso 口径对齐（`"1e3"` 不再落 `Date.parse` 抛错、数字与字符串同值）、既有分支语义不回归、**源码层锁旧写法不得复活**（`Number.isFinite(used/amount/limit/span)`、`const value = Number(balance)`、`const ro = Number(runsOut)`、`/^\d+$/.test(text)` 全部不得回来，且必须导入 `isNumericLike`；`toIso` 内部对已定型数字的 finite 守卫属合法保留）。
+- 全量 **361/361**、CHECK PASS（**57 文件**动态发现）。
+
 ## 0.1.47
 - **删除两个零引用冗余文件**（先取证再删，零覆盖损失，行为零变化）：
   - `assets/croli-mark.png`（17856 B）：全仓 `*.mjs` **零引用**。卡片图标自 0.1.24 起就是 `package.json` 的 `magpie.icon` PNG data URI（23830 B），该文件只是原图存档。删后 **icon 的单一来源就是 `package.json`**，不再有一份不被读取的二进制副本。

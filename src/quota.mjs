@@ -7,6 +7,8 @@
 //   - resetsAt 必须是 ISO，否则整条窗口被丢掉。
 // 写错不会报错，只会让卡片显示「剩余额度未知」。这里把五类写法变成异常。
 
+import { isNumericLike } from "./numeric.mjs"
+
 export class QuotaShapeError extends Error {
   constructor(message) {
     super(message)
@@ -14,6 +16,18 @@ export class QuotaShapeError extends Error {
     this.status = 502
     this.code = "invalid_request"
   }
+}
+
+// 0.1.48：数值入口统一闸门——与 numeric.mjs 同口径（只放行有限数字与十进制数字字符串），
+// 坏形状一律抛 QuotaShapeError。修掉本模块两套并存的口径：
+//   旧 balance/runsOut 走裸 `Number(x)` + isFinite，把 true→1、[5]→5、null/""/[]→0 洗成
+//   合法读数（balance:0 在宿主契约里等于「已用尽」，会污染卡片与路由）；
+//   旧 used/amount/limit/span 走 `Number.isFinite(原值)`，反而拒掉数字字符串 "20"，
+//   而同函数的 balance:"12" 与 toIso("1760000000") 却接受——同一构造器两套口径相矛盾。
+// 现在六处（balance/used/amount/limit/runsOut/span）共用这一个判据。
+function numericOrThrow(value, message) {
+  if (!isNumericLike(value)) throw new QuotaShapeError(message)
+  return Number(value)
 }
 
 function toIso(value) {
@@ -27,7 +41,9 @@ function toIso(value) {
   }
   const text = String(value)
   // 0.1.11：字符串 epoch（如 "1760000000"）与数字口径一致，不再形状必抛丢窗口。
-  if (/^\d+$/.test(text)) return toIso(Number(text))
+  // 0.1.48：改走 isNumericLike——旧 /^\d+$/ 只认纯整数串，"1e3"/"-3.5" 落到 Date.parse
+  // 抛错，与本模块数值入口口径不一致；现在同为「十进制数字字符串」判据。
+  if (isNumericLike(text)) return toIso(Number(text))
   // 带 Z / 偏移的直接用；无 zone 的按当前本地时区解释后转 ISO（避免 miss 8 小时）。
   // 0.1.11：纯日期串（YYYY-MM-DD）按 ECMA 规范走 UTC 午夜，违背上面「无 zone 按本地」的
   // 意图（+08 区偏差 8h）——补 T00:00:00 让其按本地零点解析。
@@ -57,8 +73,7 @@ export function usageWindow(input) {
 
   if (balance !== undefined) {
     if (used !== undefined) throw new QuotaShapeError(`钱包型窗口不能同时给 used：${window.name}`)
-    const value = Number(balance)
-    if (!Number.isFinite(value)) throw new QuotaShapeError(`钱包余额不是数字：${window.name}`)
+    const value = numericOrThrow(balance, `钱包余额不是数字：${window.name}`)
     window.balance = value
     // 0.1.31：与 textOnly/aside/used 三分支同款 String() 归一——旧 `display ?? fallback`
     // 让非字符串 display（数字/对象）原样泄漏进钱包窗口，违反本模块「坏形状必抛/归一」契约，
@@ -69,13 +84,12 @@ export function usageWindow(input) {
 
   // 0.1.7：amount/limit 逐项校验——NaN 漏进窗口会变 JSON null，违反「坏形状必抛」契约；
   // amount 必须与 limit 成对（单项 amount 会造出 limit 0 的矛盾窗口）；used+limit 单项合法。
-  if (amount !== undefined && !Number.isFinite(amount)) throw new QuotaShapeError(`amount 不是有限数字：${window.name}`)
-  if (limit !== undefined && !Number.isFinite(limit)) throw new QuotaShapeError(`limit 不是有限数字：${window.name}`)
+  // 0.1.48：三处改走 numericOrThrow（原 Number.isFinite(原值) 拒数字字符串，与 balance 口径矛盾）。
+  if (amount !== undefined) numericOrThrow(amount, `amount 不是有限数字：${window.name}`)
+  if (limit !== undefined) numericOrThrow(limit, `limit 不是有限数字：${window.name}`)
   if (amount !== undefined && limit === undefined) throw new QuotaShapeError(`amount 必须与 limit 成对：${window.name}`)
-  if (!Number.isFinite(used)) {
-    throw new QuotaShapeError(`窗口缺少 used（要 text-only 必须显式 textOnly: true）：${window.name}`)
-  }
-  window.used = Math.max(0, Number(used))
+  const usedValue = numericOrThrow(used, `窗口缺少 used（要 text-only 必须显式 textOnly: true）：${window.name}`)
+  window.used = Math.max(0, usedValue)
   if (amount !== undefined) window.amount = Number(amount)
   if (limit !== undefined) window.limit = Number(limit)
   if (unit) window.unit = String(unit)
@@ -85,11 +99,11 @@ export function usageWindow(input) {
   const runsOutIso = toIso(runsOutAt)
   if (runsOutIso) window.runsOutAt = runsOutIso
   if (runsOut !== undefined) {
-    const ro = Number(runsOut)
-    if (!Number.isFinite(ro)) throw new QuotaShapeError(`runsOut 不是有限数字：${window.name}`)
-    window.runsOut = ro
+    window.runsOut = numericOrThrow(runsOut, `runsOut 不是有限数字：${window.name}`)
   }
-  if (Number.isFinite(span) && span > 0) window.span = Math.trunc(span)
+  // 0.1.48：span 同口径（原 Number.isFinite(原值) 拒数字字符串）；保持「坏形状静默忽略」
+  // 的既有语义不变——span 是可选字段，不像 used/balance 那样必抛。
+  if (isNumericLike(span) && Number(span) > 0) window.span = Math.trunc(Number(span))
   return { ...window, ...rest }
 }
 
