@@ -186,8 +186,9 @@ export function assertGuardAllowed(auth, { kind = "write" } = {}) {
 }
 
 /**
- * 模型调用取号：最小间隔 + 60s 滑窗 + 每日预算 + 并发上限。
+ * 模型调用取号：最小间隔 + 60s 滑窗 + 每日预算（三道本地闸）。
  * 排队超过 MAX_QUEUE_WAIT_MS 直接 429，不把压力转嫁给上游。
+ * 0.1.26：inFlight 仅诊断计数（guardState 暴露），不做并发闸——并发由宿主 magpie.maxConcurrency 治理。
  */
 export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(), signal } = {}) {
   assertGuardAllowed(auth)

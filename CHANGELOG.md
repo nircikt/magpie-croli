@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.25 — 第二十五轮自检：上游基址单一来源 + 测试计数口径修复
+## 0.1.26 — 第二十六轮自检：guard 并发文档漂移修正 + inFlight 诊断契约回归
+
+- **本轮全面自检未发现新的功能性缺陷**。逐模块复核 request-rewrite（stripModelPrefix 剥后空串不写回/applyStreamUsage 坏 stream_options 归一/rewriteJsonBody 零变化零序列化/mutator 异常吞掉不炸改写）、guard（加载逐字段定型 finite≥0/布尔严格 true/日键形状/cooldown 与 lastSeenAt 双 clamp/回拨跨日不清零防双花/takeChatSlot 循环复检 C1 并发不失守/排队预算 ≤5s/取消不扣名额）、store（fileOf 消毒防逃逸/同内容跳写/原子替换/失败清残骸）、usage-cache（gen 闸防 clear 竞态/SWR lastGood/等待超时不清 pending/时钟回拨 fresh 判假）、index 装配全段（renewFor 回放校验+过期清理/loader.fetch 首聊四闸：autoCheckin+response.ok+isChat+真实内容/refreshLeadFor TTL 动态/provider.models O7 空目录负缓存+401 expired+静态合并）、croli take/release 配对（take 失败早退不释放、成功后 finally 释放）均正确。
+- **唯一修正（🟢 文档/行为一致性）**：`takeChatSlot` 注释承诺「最小间隔 + 60s 滑窗 + 每日预算 + 并发上限」四道闸，但 `inFlight` 从未参与任何闸门判断——纯诊断计数（guardState 暴露），并发实际由宿主 `magpie.maxConcurrency=2` 治理。**探针实证**：minIntervalMs=0 时 6 个并发 take 全部成功、inFlight=6（无并发闸）；release 逐次递减、超额 release 归 0 不负。注释若继续声称 guard 级并发上限，会误导后续维护者调高宿主 maxConcurrency 时以为有本地兜底。现注释改为「三道本地闸 + inFlight 仅诊断、并发归宿主治理」。
+- **测试/自检**：新增 round26 共 3 用例（inFlight take +1/release -1/超额归 0；6 并发 take 不受 guard 级并发闸；guardState 快照 windowCount/dayCount/inFlight 与 take 同步）；`scripts/check.mjs` 纳入 round26。全量 **261/261 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.25 — 第二十五轮自检：上游基址单一来源 + 测试计数口径修复
 
 - **修复 1（🟠 上游基址单一来源漂移）**：`croli.mjs` 的 `CREDITS_BALANCE` 用内联字面量 `"https://ds.croli.net/credits"` 拼余额端点，`croli-account.mjs` 又本地重复声明 `CREDITS_BASE` 与 `CLERK_TOKEN_URL` 字面量——`context.mjs` 早已导出 `CREDITS_BASE`/`CLERK_ISSUER` 却未被这两处引用。**域名迁移探针实证**：把两组源码副本的 `context.mjs` 同步改到 fixture 域名后，旧写法 `CREDITS_BALANCE`/`OPS_HOME_URL`/`CLERK_TOKEN_URL` 仍全部停留在 `croli.net`（余额/OPS/Clerk 与已迁移的 oauth.mjs `tokenRequest` 分裂），新写法全部跟随 context。现 `croli.mjs` 导入 `CREDITS_BASE` 派生 `CREDITS_BALANCE`；`croli-account.mjs` 改 `import { CLERK_ISSUER, CREDITS_BASE } from "./context.mjs"` 并 `export { CREDITS_BASE }`（保留导出兼容）、`CLERK_TOKEN_URL = \`${CLERK_ISSUER}/oauth/token\``。
 - **修复 2（🟠 测试聚合计数失真）**：round19–25 七个测试文件顶部 `process.env.NODE_TEST_CONTEXT = "1"` 硬覆盖，破坏了 `node --test` 发现模式子进程的上报口径——这 7 个文件共 27 个用例被聚合摘要吞掉（旧聚合报 238，真实 258），失败虽仍能被文件级 exit 1 捕获，但用例名与计数在摘要里失真。改为 `process.env.NODE_TEST_CONTEXT ||= "1"`：`node --test` 下保留 runner 注入值（src 侧仅 truthy 判断，`invite.mjs`/`guard.mjs` 测试态不受影响），直接 `node tests/x.test.mjs` 仍置测试态。**实证**：修复后聚合 258 ✔ = 258 摘要 = 258 通过，4 连跑稳定，与逐文件内层计数总和一致。
