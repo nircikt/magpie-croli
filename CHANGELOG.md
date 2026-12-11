@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.27 — 第二十七轮自检：官网 URL 单一来源补全（round25 防漂移扫描漏 index.mjs）
+## 0.1.28 — 第二十八轮自检：trackConversation SSE 解析边缘与 renewFor 清理契约回归
+
+- **本轮全面自检未发现新的功能性缺陷**。逐模块复核 index.mjs trackConversation SSE 解析（pending 缓冲跨块 CRLF 拼接、usage-only/[DONE]/多行 data 帧、EOF 残留帧收尾、非 SSE chat.completion 判定）、renewFor 回放清理（未来时间/过期项删除、正常项保留、仅成功续期后清理）、croli.mjs 300-495（gatewayUrl origin+路径闸、fetchJson 超时/网络归一、fetchCredits balance 预校验）与 523-688（forwardRequest 流式透传、watchSseIdle、errorResponse 归一）均正确。
+- **测试/自检**：新增 round28 共 3 用例，以源码契约探针锁定 SSE 解析与回放清理的不变量——① pending 累积+切行 strip `\r`+EOF 残留判；② hasContent 只认真实生成内容（usage-only 帧不计、`[DONE]` 跳过、choices 数组守卫、content 非空才计）；③ renewFor 清理条件（`v.at > now` 或 `v.at < cutoff` 删除，仅成功续期后执行）。`scripts/check.mjs` 纳入 round28。全量 **267/267 通过**，`CHECK PASS`，全仓无 U+FFFD。
+- 发布：commit 2124615 dc92628] 0.1.28: trackConversation SSE 解析边缘与 renewFor 清理契约回归（第二十八轮自检）
+ 1 file changed, 34 insertions(+)
+ create mode 100644 tests/round28.test.mjs 已推 main；本机重装 0.1.28，19/19 SHA256 一致、provider on、单浮动实例、8 models signed in、list 无残影。## 0.1.27 — 第二十七轮自检：官网 URL 单一来源补全（round25 防漂移扫描漏 index.mjs）
 
 - **真缺口（🟡 一致性/防漂移）**：0.1.25 把上游基址收进 context.mjs 单一来源，但防漂移扫描只盖 `src/*.mjs`——**index.mjs 两处登录入口 URL 仍内联 `https://www.croli.net/`**（浏览器登录失败回退 authorize、桌面导入 authorize）。域名迁移探针实证：只改 context.mjs 域名时 INVITE_PAGE 跟随新域，而 index.mjs 两处登录 URL 仍指旧域（端点分裂），且 round25 扫描不报。
 - **修复**：context.mjs 新增 `WEBSITE = "https://www.croli.net/"` 单一来源，`INVITE_PAGE` 改由 `${WEBSITE}invite/` 派生；index.mjs 两处内联改 `url: WEBSITE`。修复后探针：index.mjs 内联字面量 0、WEBSITE 引用 2、迁移单点改即全跟随。
