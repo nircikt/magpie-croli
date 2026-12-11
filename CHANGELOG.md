@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.41
+- 修复 `forwardRequest` 的 JSON 请求体改写只认 `typeof body === "string"`：宿主把请求体传成 `Uint8Array` / `Buffer` / `ArrayBuffer` 时整段跳过改写 —— `croli/` 模型前缀不剥（上游只认裸 id，`croli/gpt-6-luna` 直接查不到模型，调用失败）、`stream_options.include_usage` 也不补（token 用量上报丢失）。设备签名早在 0.1.14 就已接受字节体，两条路径口径不一致。
+- 探针取证（mock 上游回显 init.body，解码后看字段）：修复前 `string` → `model="gpt-6-luna" include_usage=true`，而 `Uint8Array / Buffer / ArrayBuffer` 三种全部 `model="croli/gpt-6-luna" include_usage=undefined`；修复后四种形状统一为 `model="gpt-6-luna" include_usage=true`，且字节体入参仍以 `Uint8Array` 出站（不改回字符串，零形状突变）。
+- 修复：`src/request-rewrite.mjs` 新增单一来源 `jsonBodyTextOf` / `isEmptyByteBody` / `rewriteJsonBodyPreservingShape` —— 字节体按 UTF-8 解码改写，非 JSON 字节（二进制上传、multipart）原样返回同一引用绝不重编码，显式 `include_usage:false` 仍被尊重；空字节体与空串一样归一 `undefined`（GET/HEAD 不再被 fetch 拒）。
+- 回归 round41（7 用例）：Uint8Array 剥前缀+补 usage 且保持字节形状、Buffer/ArrayBuffer 同口径、字符串不回归、显式 false 不被覆盖、非 JSON 字节体原样透传、空字节体归一 undefined、`jsonBodyTextOf` 对流/表单/null 返回 null。全量 315/315、CHECK PASS（round6-round41，36 文件）。
+
 ## 0.1.40
 - 修复 SSE 行切分只认 `"\n"`，WHATWG SSE 规范允许 CRLF / CR / LF 三种行结束符。影响两条路径：
   ① `trackConversation`（首聊上报）：裸 CR 流永远切不出完整行 → EOF 整段多帧缓冲当一行 `JSON.parse` 失败 → `sawContent` 恒 false → 首聊上报静默丢失。

@@ -7,7 +7,7 @@
 import { deviceSignHeaders } from "./device-sign.mjs"
 import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
-import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
+import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
 import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
@@ -475,12 +475,15 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       return errorResponse(`请求体无法读取：${error?.message ?? error}`, 400, CODES.invalidRequest)
     }
   }
-  if (typeof body === "string") {
-    body = rewriteJsonBody(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage()] : [])])
+  if (typeof body === "string" || ArrayBuffer.isView(body) || body instanceof ArrayBuffer) {
+    // 0.1.41：字节体与字符串体同口径改写。旧式只认 string，宿主传 Uint8Array/Buffer 时
+    // 模型前缀不剥（上游只认裸 id → croli/gpt-6-luna 直接查不到）且 include_usage 丢失。
+    body = rewriteJsonBodyPreservingShape(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage()] : [])])
   }
   // 0.1.10：GET/HEAD 的 Request 无 body 时 clone().text() 给 ""，原样传 fetch 会被
   // undici/Bun 拒（GET/HEAD cannot have body）→ 503。空串 body 归一 undefined。
-  if (body === "") body = undefined
+  // 0.1.41：空字节体（new Uint8Array()）同理由 fetch 拒，一并归一。
+  if (body === "" || isEmptyByteBody(body)) body = undefined
 
   const method = init?.method ?? request?.method ?? "POST"
   try {

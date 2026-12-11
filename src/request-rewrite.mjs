@@ -58,3 +58,40 @@ export function rewriteJsonBody(text, mutators = []) {
   }
   return changed ? JSON.stringify(body) : text
 }
+
+/**
+ * 请求体解码：字符串原样，Uint8Array/Buffer/DataView/ArrayBuffer 按 UTF-8 解码。
+ * 其它形状（ReadableStream、FormData、URLSearchParams…）返回 null，交调用方原样透传。
+ * 0.1.41：旧实现只改 `typeof body === "string"`，宿主传字节体时模型前缀与
+ * include_usage 双双丢失（deviceSignHeaders 早在 0.1.14 就已接受字节体，说明这形状真实存在）。
+ */
+export function jsonBodyTextOf(body) {
+  if (typeof body === "string") return body
+  try {
+    if (body instanceof ArrayBuffer) return new TextDecoder().decode(body)
+    if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body)
+  } catch {
+    return null
+  }
+  return null
+}
+
+/** 字节体是否为空（GET/HEAD 用 Request/Uint8Array 传空体时须归一 undefined，否则被 fetch 拒）。 */
+export function isEmptyByteBody(body) {
+  if (body instanceof ArrayBuffer) return body.byteLength === 0
+  return ArrayBuffer.isView(body) && body.byteLength === 0
+}
+
+/**
+ * 与字符串体同口径地改写 JSON 请求体，保留原入参形状：
+ * 字符串 → 字符串；字节体 → 改写后的 Uint8Array（未改写则返回原对象，零拷贝）。
+ * 非 JSON 文本（二进制上传、multipart 等）一律原样返回，绝不重编码。
+ */
+export function rewriteJsonBodyPreservingShape(body, mutators = []) {
+  const text = jsonBodyTextOf(body)
+  if (text === null) return body
+  const next = rewriteJsonBody(text, mutators)
+  if (typeof body === "string") return next
+  if (next === text) return body
+  return new TextEncoder().encode(next)
+}
