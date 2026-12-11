@@ -119,7 +119,7 @@ export function loadDeviceIdentity({ exec, env = process.env, platform = process
   const now = Date.now()
   if (!refresh) {
     if (memo) return memo
-    if (negativeUntil > now) return null
+    if (negativeUntil > now && negativeUntil - now <= NEGATIVE_TTL_MS) return null
   }
   const b64 = readCredentialFromWindows({ exec, env, platform })
   if (!b64) {
@@ -130,7 +130,9 @@ export function loadDeviceIdentity({ exec, env = process.env, platform = process
   try {
     identity = identityFromPkcs8(b64)
   } catch (error) {
-    // 有凭据但解不开：独立一类，不缓存，修好后下次能重读。
+    // 0.1.8：损坏也进负缓存——否则每请求同步 spawn powershell（实测 164-200ms/次，冷 JIT 秒级），
+    // 且签名先于 guard 限流，封禁/冷却拦不住风暴。refresh:true / resetDeviceIdentityCache 是立即恢复出口。
+    negativeUntil = now + NEGATIVE_TTL_MS
     throw corruptCredentialError(error)
   }
   memo = identity

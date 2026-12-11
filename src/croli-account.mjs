@@ -8,9 +8,9 @@
 
 import { refreshOAuthToken } from "./oauth.mjs"
 import { persistDesktopAuth } from "./desktop-import.mjs"
-import { accountJwtOf, fingerprint, rawCredentialOf } from "./credential.mjs"
+import { accountJwtOf, fingerprint, rawCredentialOf, uidOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
-import { assertGuardAllowed, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
+import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
 import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
 import { readInviteCache, writeInviteCache } from "./invite.mjs"
 
@@ -185,7 +185,11 @@ export async function withAccountSessionRecovery(auth, operation, { renew, fetch
     if (!isAccountSessionRejected(error) || typeof renew !== "function") throw error
     const renewed = await renew(auth)
     if (!renewed || typeof renewed !== "object") throw error
-    const next = { ...auth, ...renewed, metadata: { ...(auth?.metadata ?? {}), ...(renewed.metadata ?? {}) } }
+    // 0.1.8（C5）：renewed 可能是回放窗里比当前 auth 更旧的凭据——按 expires 取较新者为主，
+    // 不让旧缓存覆盖新导入的凭据/JWT。
+    const next = Number(renewed?.expires ?? 0) >= Number(auth?.expires ?? 0)
+      ? { ...auth, ...renewed, metadata: { ...(auth?.metadata ?? {}), ...(renewed.metadata ?? {}) } }
+      : { ...renewed, ...auth, metadata: { ...(renewed.metadata ?? {}), ...(auth?.metadata ?? {}) } }
     return { value: await operation(next), auth: next }
   }
 }
@@ -238,11 +242,23 @@ export async function checkinToday(auth, { fetchImpl = fetch } = {}) {
  * 合规护栏：每账号每天最多走一次完整上报链；已完成当天不再发任何请求；
  * 封禁/冷却态直接本地返回，不打上游。
  */
+const chatInflight = new Map()
+
 export async function recordDailyConversation(auth, model, { fetchImpl = fetch } = {}) {
   const g = guardOf(auth)
   const today = localDayKey()
   if (g.chatDay === today && g.chatDone) return { ok: true, status: "done", credit: 0 }
-  if (g.banned || Date.now() < g.cooldownUntil) return { ok: false, status: "guarded" }
+  if (g.banned || Date.now() < effectiveCooldownUntil(g)) return { ok: false, status: "guarded" }
+  // 0.1.8：按账号+日合并并发双链（maxConcurrency=2 曾实发 2×events/2×claim）。
+  const key = `${accountKeyOf(auth)}\n${today}`
+  const running = chatInflight.get(key)
+  if (running) return running
+  const promise = runDailyChain(auth, model, { fetchImpl }, g, today).finally(() => chatInflight.delete(key))
+  chatInflight.set(key, promise)
+  return promise
+}
+
+async function runDailyChain(auth, model, { fetchImpl }, g, today) {
   const home = await fetchOpsHome(auth, { fetchImpl })
   const task = findTask(home, "daily-first-chat")
   if (!task) return { ok: false, status: "ineligible" }
@@ -282,14 +298,19 @@ export async function recordDailyConversation(auth, model, { fetchImpl = fetch }
     persistAccountGuard(auth)
     return { ok: true, status: "claimed", credit: rewardOf(current) }
   }
+  // 0.1.8：reported 也记日上限，否则「每天至多一次完整上报链」失守。
+  g.chatDay = today
+  g.chatDone = true
+  persistAccountGuard(auth)
   return { ok: true, status: "reported", credit: 0 }
 }
 
 /** 读当前账号的邀请码与邀请统计；结果写缓存，失败回退缓存；成功结果 10 分钟 TTL。 */
 export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
-  const uid = String(auth?.metadata?.userId || auth?.uid || "")
+  // 0.1.8：uid 空时回退 uidOf（凭据指纹），不让所有无 uid 账号共享同一邀请缓存文件。
+  const uid = uidOf(auth)
   const g = guardOf(auth)
-  if (g.inviteRecord && Date.now() - g.inviteAt < 10 * 60_000) return g.inviteRecord
+  if (g.inviteRecord && g.inviteAt <= Date.now() && Date.now() - g.inviteAt < 10 * 60_000) return g.inviteRecord
   const cached = uid ? readInviteCache(uid) : null
   try {
     const data = await accountRequest(auth, INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl })

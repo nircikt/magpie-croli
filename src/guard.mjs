@@ -16,7 +16,7 @@ const guards = new Map()
 function guardFile(key) {
   return fileOf("croli-plus-guard", fingerprint(key))
 }
-const PERSISTED = ["banned", "cooldownUntil", "backoffMs", "dayKey", "dayCount", "chatDay", "chatDone"]
+const PERSISTED = ["banned", "cooldownUntil", "backoffMs", "dayKey", "dayCount", "chatDay", "chatDone", "lastSeenAt"]
 // node --test 子进程带 NODE_TEST_CONTEXT：测试可以读预置状态，但绝不写生产状态文件。
 const ephemeral = () => Boolean(process.env.NODE_TEST_CONTEXT)
 function persistGuard(auth) {
@@ -33,7 +33,7 @@ const WINDOW_MS = 60_000
 const WINDOW_MAX = 20 // 60 秒窗口内最多 20 次模型调用（社区实测 ~30 次短时密集即触发封禁，留足余量）
 const DAILY_MAX = 500 // 单账号每自然日模型调用预算
 const BACKOFF_BASE_MS = 15_000
-const BACKOFF_CAP_MS = 15 * 60_000
+export const BACKOFF_CAP_MS = 15 * 60_000
 const MAX_QUEUE_WAIT_MS = 5_000
 
 function fail(message, status, code) {
@@ -66,6 +66,7 @@ export function guardOf(auth) {
       window: [],
       dayKey: "",
       dayCount: 0,
+      lastSeenAt: 0,
       inFlight: 0,
       // 账户侧业务缓存（首聊日上限 / 邀请 TTL）
       chatDay: "",
@@ -76,16 +77,25 @@ export function guardOf(auth) {
     const saved = readJson(guardFile(key))
     if (saved && typeof saved === "object") {
       for (const k of PERSISTED) if (saved[k] !== undefined) g[k] = saved[k]
-      // 自然日切换：预算自动归零，但封禁态永久保留。
-      if (g.dayKey !== localDayKey()) {
+      // 0.1.8 时钟回拨：加载时把冷却 clamp 到 now+cap，落盘的未来 cooldownUntil 不跨重启锁 N 小时。
+      const nowMs = Date.now()
+      g.cooldownUntil = Math.min(Number(g.cooldownUntil) || 0, nowMs + BACKOFF_CAP_MS)
+      const rolledBack = nowMs < (Number(g.lastSeenAt) || 0)
+      // 自然日切换：预算自动归零，但封禁态永久保留；回拨跨日不清零（防双花）。
+      if (g.dayKey !== localDayKey() && !rolledBack) {
         g.dayKey = localDayKey()
         g.dayCount = 0
       }
-      if (g.chatDay !== localDayKey()) {
+      if (g.chatDay !== localDayKey() && !rolledBack) {
         g.chatDay = ""
         g.chatDone = false
       }
+      g.lastSeenAt = Math.max(Number(g.lastSeenAt) || 0, nowMs)
     }
+    g.lastSeenAt = Math.max(Number(g.lastSeenAt) || 0, Date.now())
+    // 0.1.8：新账号/无存档时 dayKey 不能留空——否则 takeChatSlot 的回拨门（at >= lastSeenAt）在首次调用为假，
+    // dayKey 一直空着，第二次调用又"跨日"把 dayCount 清零（并发最小间隔用例偶发 1!=2 的根因）。
+    if (!g.dayKey) g.dayKey = localDayKey()
     guards.set(key, g)
   }
   return g
@@ -99,7 +109,7 @@ export function guardState(auth) {
     banned: g.banned,
     cooldownUntil: g.cooldownUntil,
     backoffMs: g.backoffMs,
-    windowCount: g.window.filter((t) => now - t < WINDOW_MS).length,
+    windowCount: g.window.filter((t) => t <= now && now - t < WINDOW_MS).length,
     dayCount: g.dayCount === undefined ? 0 : g.dayCount,
     inFlight: g.inFlight ?? 0,
   }
@@ -134,6 +144,12 @@ export function noteGuardSuccess(auth) {
   persistGuard(auth)
 }
 
+/** 0.1.8 时钟回拨：未来冷却一次性 clamp 到 now+cap 并写回（每次读重算 min 会永续锁 15min）。 */
+export function effectiveCooldownUntil(g, now = Date.now()) {
+  if ((g.cooldownUntil ?? 0) > now + BACKOFF_CAP_MS) g.cooldownUntil = now + BACKOFF_CAP_MS
+  return g.cooldownUntil ?? 0
+}
+
 export function assertGuardAllowed(auth, { kind = "write" } = {}) {
   const g = guardOf(auth)
   if (g.banned) {
@@ -144,9 +160,11 @@ export function assertGuardAllowed(auth, { kind = "write" } = {}) {
     )
   }
   // 退避只约束会消耗额度的写路径；额度/目录这类只读 GET 不该被一次抖动连带停掉。
-  if (kind === "write" && Date.now() < g.cooldownUntil) {
+  // 0.1.8 时钟回拨：冷却超 now+cap 一次性 clamp 写回，未来时间戳不把写路径锁 N 小时。
+  const cdUntil = effectiveCooldownUntil(g)
+  if (kind === "write" && Date.now() < cdUntil) {
     throw fail(
-      `Croli 账号退避冷却中（至 ${new Date(g.cooldownUntil).toLocaleTimeString()}），本次请求未发出`,
+      `Croli 账号退避冷却中（至 ${new Date(cdUntil).toLocaleTimeString()}），本次请求未发出`,
       429,
       CODES.rateLimited,
     )
@@ -167,15 +185,15 @@ export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(
   let at = now
   let queued = 0
   for (;;) {
-    g.window = (g.window ?? []).filter((t) => at - t < WINDOW_MS)
+    g.window = (g.window ?? []).filter((t) => t <= at && at - t < WINDOW_MS)
     if (g.window.length >= WINDOW_MAX) throw fail("Croli 账号请求过快（60 秒窗口上限），本次请求未发出", 429, CODES.rateLimited)
     const dayKey = localDayKey(at)
-    if (g.dayKey !== dayKey) {
+    if (g.dayKey !== dayKey && at >= (g.lastSeenAt ?? 0)) {
       g.dayKey = dayKey
       g.dayCount = 0
     }
-    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽��本次请求未发出", 429, CODES.rateLimited)
-    const wait = Math.max(0, (g.lastAt ?? 0) + minIntervalMs - at)
+    if (g.dayCount >= DAILY_MAX) throw fail("Croli 账号今日请求预算已用尽，本次请求未发出", 429, CODES.rateLimited)
+    const wait = Math.max(0, Math.min(g.lastAt ?? 0, at) + minIntervalMs - at)
     // 0.1.7：排队预算累计 ≤MAX_QUEUE_WAIT_MS（旧 attempt≤3 可叠到 ~15s，与注释承诺漂移）。
     if (queued + wait > MAX_QUEUE_WAIT_MS) throw fail("Croli 账号请求过快（排队超时），本次请求未发出", 429, CODES.rateLimited)
     if (wait === 0) break
@@ -201,6 +219,7 @@ export async function takeChatSlot(auth, { minIntervalMs = 1000, now = Date.now(
   }
   assertGuardAllowed(auth)
   g.lastAt = Date.now()
+  g.lastSeenAt = Math.max(g.lastSeenAt ?? 0, g.lastAt)
   g.window.push(g.lastAt)
   g.dayCount += 1
   g.inFlight = (g.inFlight ?? 0) + 1

@@ -77,6 +77,8 @@ export function writeInviteCache(uid, value) {
     totalRewardCredits: Number(value.totalRewardCredits) || 0,
     updatedAt: Date.now(),
   }
+  // 0.1.8：测试/探针进程不写真实缓存（与 guard 同款门控）。
+  if (process.env.NODE_TEST_CONTEXT) return record
   writeJson(inviteCacheFile(uid), record)
   return readInviteCache(uid)
 }

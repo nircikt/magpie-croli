@@ -63,7 +63,7 @@ test("0.1.7：排队预算累计 ≤5s——睡醒后竞争加剧超预算直接
   assert.ok(Date.now() - started < 4500, "应在累计超预算时立即 429，不睡满")
 })
 
-test("0.1.7：readBody 头到 body 挂死有超时兜底，归�� {}", async () => {
+test("0.1.7：readBody 头到 body 挂死有超时兜底，归一 {}", async () => {
   const hung = new Response(new ReadableStream({ pull() {} }), { status: 200 })
   const started = Date.now()
   assert.deepEqual(await readBody(hung, { timeoutMs: 60 }), {})
@@ -84,7 +84,7 @@ test("0.1.7：排队 sleep 期间宿主取消 → 立即 499 且不扣日预算/
 })
 
 test("0.1.7：失败响应（502）不触发首聊上报链", async () => {
-  const plugin = await CroliPlusPlugin({ magpie: { option: (k, d) => (k === "autoCheckin" ? true : d) } }, {})
+  const plugin = await CroliPlusPlugin({ magpie: { option: (p, k) => (k === "autoCheckin" ? true : undefined) } }, {})
   const auth = authOf("r6-fail-nohook")
   const loader = await plugin.auth.loader(async () => auth)
   let calls = 0
@@ -104,7 +104,7 @@ test("0.1.7：失败响应（502）不触发首聊上报链", async () => {
 })
 
 test("0.1.7：流阶段宿主 abort 真断上游，且取消不上报首聊", async () => {
-  const plugin = await CroliPlusPlugin({ magpie: { option: (k, d) => (k === "autoCheckin" ? true : d) } }, {})
+  const plugin = await CroliPlusPlugin({ magpie: { option: (p, k) => (k === "autoCheckin" ? true : undefined) } }, {})
   const auth = authOf("r6-stream-abort")
   const loader = await plugin.auth.loader(async () => auth)
   let calls = 0

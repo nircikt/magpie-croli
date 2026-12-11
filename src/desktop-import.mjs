@@ -7,7 +7,7 @@
 // 字段是 access_token / refresh_token / expires_at（Unix 秒）。
 // 只读不删；轮换写回时保留文件里的其它字段。
 
-import { readFile, rename, writeFile } from "node:fs/promises"
+import { readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -26,7 +26,8 @@ export async function readDesktopAuth({ authFile, env = process.env, platform = 
   for (const file of files) {
     try {
       const document = JSON.parse(await readFile(file, "utf8"))
-      if (document && typeof document === "object") return { document, source: file }
+      // 0.1.8：数组也是 typeof object——畸形登录态视同不存在，不把数组当会话用/写回。
+      if (document && typeof document === "object" && !Array.isArray(document)) return { document, source: file }
     } catch {}
   }
   return null
@@ -51,6 +52,8 @@ export async function persistDesktopAuth({ accessToken, refreshToken, expiresAt 
     await rename(tmp, found.source)
     return true
   } catch {
+    // 0.1.8：rename 失败不留 tmp 残骸在客户端配置目录。
+    await rm(tmp, { force: true }).catch(() => {})
     return false
   }
 }

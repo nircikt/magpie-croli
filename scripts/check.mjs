@@ -68,6 +68,23 @@ for (const [id, m] of Object.entries(models)) {
 const { rawCredentialOf } = await import(pathToFileURL(join(root, "src/credential.mjs")).href)
 ok(rawCredentialOf({ key: "csk_new", access: "csk_old" }) === "csk_new", "凭据读取 key 优先")
 
+console.log("invariants 0.1.6-0.1.8")
+const srcOf = (p) => readFileSync(join(root, p), "utf8")
+ok(/if \(error && returned === state\)/.test(srcOf("src/oauth.mjs")), "oauth error branch state check")
+ok(/expiresIn > 315_360_000/.test(srcOf("src/oauth.mjs")), "oauth expires_in cap")
+ok(/timeoutMs = 30_000, signal/.test(srcOf("src/http.mjs")), "readBody hang timeout + signal")
+ok(/now = Date\.now\(\), signal/.test(srcOf("src/guard.mjs")), "takeChatSlot cancel awareness")
+ok(/t <= at && at - t < WINDOW_MS/.test(srcOf("src/guard.mjs")), "window rejects future stamps")
+ok(/effectiveCooldownUntil/.test(srcOf("src/guard.mjs")), "cooldown rollback clamp")
+ok(/if \(!response\.ok\) return response/.test(srcOf("index.mjs")), "trackConversation ok-only")
+ok(/sawContent/.test(srcOf("index.mjs")), "zero-content stream not reported")
+ok(/amount !== undefined && !Number\.isFinite\(amount\)/.test(srcOf("src/quota.mjs")), "quota per-field finite")
+ok(/replace\(\/\[\^a-zA-Z0-9_-\]\/g, "_"\)/.test(srcOf("src/store.mjs")), "fileOf sanitize")
+ok(/negativeUntil = now \+ NEGATIVE_TTL_MS\s*\n\s*throw corruptCredentialError/.test(srcOf("src/device-sign.mjs")), "corrupt negative cache")
+ok(/!Array\.isArray\(body\.stream_options\)/.test(srcOf("src/request-rewrite.mjs")), "stream_options array guard")
+ok(/now\(\) >= entry\.at/.test(srcOf("src/usage-cache.mjs")), "usage-cache rollback gate")
+ok(/myGen === \(gens\.get\(k\) \?\? 0\)/.test(srcOf("src/usage-cache.mjs")), "usage-cache generation guard")
+
 console.log("hygiene")
 const walk = (dir) =>
   readdirSync(dir).flatMap((name) => {

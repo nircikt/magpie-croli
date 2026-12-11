@@ -87,6 +87,14 @@ export function errorText(body) {
   for (const key of ["errmsg", "message", "msg", "error_description", "error", "detail", "code"]) {
     const v = body[key]
     if (v == null || v === "") continue
+    // 0.1.8：OpenAI 标准信封 {error:{message}} 解包内层文案，不把裸 JSON 塞给用户。
+    if (key === "error" && typeof v === "object") {
+      const inner = v.message ?? v.error_description ?? v.msg
+      if (inner != null && inner !== "") {
+        parts.push(String(inner))
+        continue
+      }
+    }
     parts.push(typeof v === "object" ? JSON.stringify(v) : String(v))
   }
   if (!parts.length && body._text) {
@@ -107,7 +115,7 @@ export function isBanned(status, body) {
 /**
  * 判断上游 401/403 是否明确表示登录失效。
  * 用精确业务码/明确文案，不用泛化 token|key 正则——"model requires premium token"
- * 是模型级错误，误判会杀掉整个账号（skill ���律 7）。
+ * 是模型级错误，误判会杀掉整个账号（skill 铁律 7）。
  */
 export function isLoginBroken(status, body) {
   const text = errorText(body).toLowerCase()

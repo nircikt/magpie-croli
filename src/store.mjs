@@ -27,13 +27,15 @@ export function readJson(file, fallback = null) {
 }
 
 export function writeJson(file, value) {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   try {
     mkdirSync(cacheDir(), { recursive: true })
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
     writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 })
     renameSync(tmp, file)
     return true
   } catch {
+    // 0.1.8：写/rename 失败不留 tmp 残骸。
+    try { rmSync(tmp, { force: true }) } catch {}
     return false
   }
 }

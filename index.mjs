@@ -72,11 +72,31 @@ function trackConversation(response, onDone, signal) {
     const clone = response.clone()
     const reader = clone.body?.getReader?.()
     if (!reader) {
-      Promise.resolve().then(onDone).catch(() => {})
+      // 0.1.8：null body 无真实对话内容；宿主已取消更不上报。
       return response
     }
     ;(async () => {
       let cancelled = false
+      // 0.1.8：零内容失败流（看门狗补的错误帧/连接重置）＝无真实对话，不得合成首聊事件＋领奖。
+      let sawContent = false
+      let pending = ""
+      const decoder = new TextDecoder()
+      const isSse = String(response.headers?.get?.("content-type") ?? "").includes("text/event-stream")
+      const note = (text) => {
+        pending += text
+        let idx
+        while ((idx = pending.indexOf("\n")) >= 0) {
+          const line = pending.slice(0, idx).replace(/\r$/, "")
+          pending = pending.slice(idx + 1)
+          if (!line.startsWith("data:")) continue
+          const payload = line.slice(5).trim()
+          if (!payload || payload === "[DONE]") continue
+          try {
+            const frame = JSON.parse(payload)
+            if (frame && typeof frame === "object" && !frame.error) sawContent = true
+          } catch {}
+        }
+      }
       const onAbort = () => {
         cancelled = true
         reader.cancel().catch(() => {})
@@ -88,13 +108,17 @@ function trackConversation(response, onDone, signal) {
       try {
         for (;;) {
           if (cancelled) break
-          const { done } = await reader.read()
+          const { done, value } = await reader.read()
           if (done) break
+          if (value) {
+            if (isSse) note(decoder.decode(value, { stream: true }))
+            else sawContent = true // 非流式 JSON 响应：有 body 即有真实对话内容
+          }
         }
       } catch {}
       signal?.removeEventListener("abort", onAbort)
-      // 宿主取消＝无真实对话，不合成首聊事件；clone 分支 cancel + 宿主 cancel 原分支 → tee 真断上游。
-      if (cancelled) return
+      // 宿主取消或零内容＝无真实对话，不合成首聊事件；clone cancel + 宿主 cancel 原分支 → tee 真断上游。
+      if (cancelled || !sawContent) return
       try {
         await onDone()
       } catch {}
@@ -204,14 +228,16 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     const cached = recentRenewals.get(fp)
     // 回放前校验凭据还没过期：JWT TTL < 10min 或网关 key 在窗口内被外部轮换时，
     // 旧 value 已失效仍回放会让宿主 10min 内一直拿过期凭据、持续 401。
-    const stillValid = cached?.value && (!cached.value.expires || Number(cached.value.expires) > Date.now())
+    const stillValid = cached?.value && cached.at <= Date.now() && (!cached.value.expires || Number(cached.value.expires) > Date.now())
+      // 0.1.8（C5）：传入 auth 比回放更新时不回放，让真实续期跑起来。
+      && (!auth?.expires || !cached.value.expires || Number(cached.value.expires) >= Number(auth.expires))
     if (cached && stillValid && Date.now() - cached.at < RENEWAL_REPLAY_MS) return cached.value
     const value = await refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth))
     if (value?.refresh) {
       recentRenewals.set(fp, { value, at: Date.now() })
       // 长运行宿主：顺带清过期回放，Map 不随账号数×时间无界增长。
       const cutoff = Date.now() - RENEWAL_REPLAY_MS
-      for (const [k, v] of recentRenewals) if (v.at < cutoff) recentRenewals.delete(k)
+      for (const [k, v] of recentRenewals) if (v.at > Date.now() || v.at < cutoff) recentRenewals.delete(k)
     }
     return value
   }
@@ -287,12 +313,14 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     const key = uidOf(auth)
     return checkinLock.run(`${PROVIDER}\n${key}`, async () => {
       try {
-        const result = await withAccountSessionRecovery(auth, (current) => checkinToday(current), { renew: renewFor }).then((r) => r.value)
+        const recovered = await withAccountSessionRecovery(auth, (current) => checkinToday(current), { renew: renewFor })
+        const result = recovered.value
         usageCache.clear(key)
         // 合规：不再在无真实对话时合成首聊事件结算（Croli 条款 §4.2.3(4)(9) 禁自动化刷量）。
         if (option("invite", false)) {
           try {
-            const invite = await ensureInvite(auth)
+            // 0.1.8：会话自愈后用续期后的 auth 读邀请，不拿旧 JWT 白报失败。
+            const invite = await ensureInvite(recovered.auth ?? auth)
             result.message = `${result.message} · 邀请链接：${invite.url}`
           } catch {
             result.message = `${result.message} · 邀请链接读取失败`
@@ -313,7 +341,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     options: [
       {
         key: "autoCheckin",
-        label: "自动签���（opt-in，默认关）",
+        label: "自动签到（opt-in，默认关）",
         description: "每天自动签到。Croli 条款禁止机器人自动化，开启有封号风险；签到后不再合成首聊结算，首聊上报仅随真实对话且每天至多一次。",
         default: false,
         placement: "top",
@@ -379,7 +407,10 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           if (!option("autoCheckin", false) || !fresh?.metadata?.croliAccessToken) return response
           let model = ""
           try {
-            model = String(JSON.parse(init?.body || "{}")?.model || "")
+            // 0.1.8：宿主传 Request 对象（init.body 缺省）时也要解析出 model，clone 不扰动原 body。
+            let bodyText = init?.body
+            if (bodyText === undefined && fetchInput instanceof Request) bodyText = await fetchInput.clone().text()
+            model = String(JSON.parse(bodyText || "{}")?.model || "")
           } catch {}
           // 0.1.7：只钩成功响应——499/502 等失败请求无真实对话，不合成首聊事件。
           if (!response.ok) return response
@@ -431,7 +462,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         // 缓存键必须含网关 Key 指纹：同 uid 换 Key 重登后不能回放旧 Key 拉的目录。
         const ck = `${uidOf(auth) || "anon"}:${fingerprint(gatewayKeyOf(auth) || "")}`
         const failedAt = catalogFailAt.get(ck)
-        if (failedAt && Date.now() - failedAt < 30_000) return fallback
+        if (failedAt && failedAt <= Date.now() && Date.now() - failedAt < 30_000) return fallback
         try {
           const live = await catalogLock.run(ck, () => fetchLiveModels(auth, {}))
           catalogFailAt.delete(ck)
@@ -444,7 +475,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           }
           catalogFailAt.set(ck, Date.now())
           // 长运行宿主：顺带清过期失败标记，Map 不随账号数×时间无界增长。
-          for (const [k, at] of catalogFailAt) if (Date.now() - at >= 30_000) catalogFailAt.delete(k)
+          for (const [k, at] of catalogFailAt) if (at > Date.now() || Date.now() - at >= 30_000) catalogFailAt.delete(k)
           // 目录失败：交回静态表（宿主会保留已列出的模型）。
           return fallback
         }

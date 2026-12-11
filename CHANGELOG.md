@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.8 — 第七轮自检：时钟回拨横切、凭据损坏风暴、首聊误报回归
+
+- **时钟回拨横切**：guard 冷却/滑窗/日预算/首聊、refresh-lock 回放、usage-cache、recentRenewals/catalogFailAt 全加 `now >= at` 闸门，未来时间戳视同过期。冷却一次性 clamp 写回（逐次重算 min 会永续锁 15min）；新 guard 立即初始化 dayKey（否则并发取号第二次误判跨日清零预算，实测 dayCount 1≠2）。
+- **凭据损坏 spawn 风暴**：损坏凭据进负缓存，杜绝每请求同步 spawn powershell（实测 164-200ms/次）；refresh:true / resetDeviceIdentityCache 为立即恢复出口，负缓存同样防回拨永锁。
+- **首聊误报回归**：trackConversation 仅钩 ok 响应，仅真实非错误 data 帧/非 SSE body 计入内容；零内容失败流不再合成首聊事件，宿主取消与无 reader 均不上报。
+- **usage-cache 闪烁/丢更新**：failTtl 内有 lastGood 就回退旧余额不抛错；per-key 代数阻断 clear 后旧 load 覆盖新值；pending 单飞不被超时清除。
+- **其他**：withAccountSessionRecovery 按 expires 较新优先合并（C5）；recordDailyConversation 并发同日合并单链、上报分支写 chatDay/chatDone；stream_options 数组归一；model 剥前缀空串不写回；invite 测试进程不写缓存；errorText 解 OpenAI 信封；oauth expiresIn 上限与 error 分支 state；desktop-import 数组守卫、store 文件名消毒与原子写；readBody 30s+signal；errorText/请求体/凭据过期上限等横切硬化。
+- **测试增强**：新增 round7/round8 共 20 用例，总计 110/110 通过；自检脚本加 14 条静态不变量；修复 round6 harness 把 `option(PROVIDER, key)` 误写成 `option(key, fallback)` 导致 autoCheckin 用例空转的假绿。
+
 ## 0.1.7 — 第六轮自检：oauth error 分支 state 绕过 + quota 契约洞 + 取消语义回退修复
 
 - **oauth error 回调绕过 state**：本机任意进程无 state 发 `/callback?error=…` 即可中止进行中的登录，error_description 无长度限制反射进宿主文案。现 error 分支先验 state（不匹配 400 续等），description 截 200 字符。

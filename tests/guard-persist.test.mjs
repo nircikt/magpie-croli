@@ -1,7 +1,7 @@
 // tests/guard-persist.test.mjs —— 护栏状态持久化：封禁跨重启保留，预算跨日重置
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { fileOf, writeJson } from "../src/store.mjs"
+import { fileOf, removeFile, writeJson } from "../src/store.mjs"
 import { fingerprint } from "../src/credential.mjs"
 import { accountKeyOf, guardOf, guardState, markGuardBanned, localDayKey } from "../src/guard.mjs"
 
@@ -13,10 +13,14 @@ test("预置封禁态文件 → guardOf 恢复为 banned", () => {
   const auth = authOf("persist-banned")
   const file = fileOf("croli-plus-guard", fingerprint(accountKeyOf(auth)))
   writeJson(file, { banned: true, cooldownUntil: 0, backoffMs: 0, dayKey: localDayKey(), dayCount: 7 })
-  const g = guardOf(auth)
-  assert.equal(g.banned, true)
-  assert.equal(g.dayCount, 7)
-  assert.equal(guardState(auth).banned, true)
+  try {
+    const g = guardOf(auth)
+    assert.equal(g.banned, true)
+    assert.equal(g.dayCount, 7)
+    assert.equal(guardState(auth).banned, true)
+  } finally {
+    removeFile(file)
+  }
 })
 
 test("F1: 同时有旧 access 与新 key 时 accountKeyOf 与凭据优先级一致，不分裂", () => {
@@ -33,8 +37,12 @@ test("跨日预置的 dayCount 自动归零，封禁态保留", () => {
   const auth = authOf("persist-newday")
   const file = fileOf("croli-plus-guard", fingerprint(accountKeyOf(auth)))
   writeJson(file, { banned: true, dayKey: "2000-01-01", dayCount: 499, chatDay: "2000-01-01", chatDone: true })
-  const g = guardOf(auth)
-  assert.equal(g.banned, true, "封禁是永久态，跨日不清")
-  assert.equal(g.dayCount, 0, "跨日预算归零")
-  assert.equal(g.chatDone, false, "跨日首聊状态归零")
+  try {
+    const g = guardOf(auth)
+    assert.equal(g.banned, true, "封禁是永久态，跨日不清")
+    assert.equal(g.dayCount, 0, "跨日预算归零")
+    assert.equal(g.chatDone, false, "跨日首聊状态归零")
+  } finally {
+    removeFile(file)
+  }
 })

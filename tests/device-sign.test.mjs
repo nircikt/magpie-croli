@@ -72,13 +72,21 @@ test("缺 sk 时抛 croli_gateway_key_missing", () => {
   )
 })
 
-test("凭据损坏时给出可读文案且不缓存", () => {
+test("凭据损坏给可读文案并进负缓存（防 spawn 风暴），refresh 是立即恢复出口", () => {
   resetDeviceIdentityCache()
-  const exec = () => "MIIBAAAAAABROKEN"
+  let spawns = 0
+  const exec = () => { spawns++; return "MIIBAAAAAABROKEN" }
   assert.throws(
     () => loadDeviceIdentity({ exec, platform: "win32", env: {} }),
     (error) => error.code === "device_key_corrupt" && /重新打开 Croli 客户端/.test(error.message),
   )
+  assert.equal(loadDeviceIdentity({ exec, platform: "win32", env: {} }), null)
+  assert.equal(spawns, 1)
+  assert.throws(
+    () => loadDeviceIdentity({ exec, platform: "win32", env: {}, refresh: true }),
+    (error) => error.code === "device_key_corrupt",
+  )
+  resetDeviceIdentityCache()
 })
 
 test("非 Windows 平台静默返回 null", () => {

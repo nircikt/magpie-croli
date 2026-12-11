@@ -70,8 +70,8 @@ export async function exchangeOAuthCode({ code, redirectUri, verifier, clientId 
   const accessToken = String(data?.access_token ?? "")
   const refreshToken = String(data?.refresh_token ?? "")
   const expiresIn = Number(data?.expires_in)
-  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-    throw new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in")
+  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
+    throw new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in（0<x≤10年）")
   }
   return { accessToken, refreshToken, expiresIn }
 }
@@ -84,8 +84,8 @@ export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}
   }, { fetchImpl })
   const accessToken = String(data?.access_token ?? "")
   const expiresIn = Number(data?.expires_in)
-  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-    throw new Error("Clerk 续期响应缺少 access_token 或有效 expires_in")
+  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
+    throw new Error("Clerk 续期响应缺少 access_token 或有效 expires_in（0<x≤10年）")
   }
   return {
     accessToken,

@@ -191,7 +191,9 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
   const document = found.document
   const exchanged = await exchangeRelayKey(document.access_token, { fetchImpl })
   const payload = jwtPayload(String(document.access_token ?? ""))
-  const expiresAt = Number(document.expires_at) > 0 ? Number(document.expires_at) * 1000 : Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0
+  const rawExp = Number(document.expires_at) > 0 ? Number(document.expires_at) * 1000 : Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0
+  // 0.1.8：巨数/垃圾 expires_at 会让 toISOString 抛 RangeError 毁掉整次导入；超 Date 上限归 0 走兜底。
+  const expiresAt = Number.isFinite(rawExp) && rawExp > 0 && rawExp <= 8.64e15 ? rawExp : 0
   return {
     ...exchanged,
     uid: String(payload.sub || ""),

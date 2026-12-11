@@ -16,14 +16,15 @@ export function stripModelPrefix(prefix) {
   const p = `${prefix}/`
   return (body) => {
     if (typeof body.model === "string" && body.model.startsWith(p)) {
-      body.model = body.model.slice(p.length)
+      const next = body.model.slice(p.length)
+      if (next) body.model = next // 0.1.8：剥后空串不写回（model:"croli/" 曾发空模型上游）
     }
   }
 }
 
 export function ensureStreamUsage(body) {
   if (body.stream === true) {
-    body.stream_options = body.stream_options && typeof body.stream_options === "object" ? body.stream_options : {}
+    body.stream_options = body.stream_options && typeof body.stream_options === "object" && !Array.isArray(body.stream_options) ? body.stream_options : {}
     if (body.stream_options.include_usage === undefined) body.stream_options.include_usage = true
   }
 }
