@@ -10,7 +10,9 @@ export const CREDITS_BASE = "https://ds.croli.net/credits"
 export const RELAY_SEARCH = "https://api.croli.net/relay/api/relay/search"
 export const CLERK_ISSUER = "https://clerk.croli.net"
 export const CLERK_CLIENT_ID = "znV4SkcUsY1AektQ"
-export const INVITE_PAGE = "https://www.croli.net/invite/"
+// 0.1.27：官网主页单一来源——index.mjs 登录入口 URL 不再内联（round25 防漂移扫描曾漏 index.mjs）。
+export const WEBSITE = "https://www.croli.net/"
+export const INVITE_PAGE = `${WEBSITE}invite/`
 export const SDK = "@ai-sdk/openai-compatible"
 
 // 已确认不可服务的模型：不在 live 列表、直连 503。仅用于过滤，不参与展示。

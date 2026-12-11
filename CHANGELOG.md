@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.26 — 第二十六轮自检：guard 并发文档漂移修正 + inFlight 诊断契约回归
+## 0.1.27 — 第二十七轮自检：官网 URL 单一来源补全（round25 防漂移扫描漏 index.mjs）
+
+- **真缺口（🟡 一致性/防漂移）**：0.1.25 把上游基址收进 context.mjs 单一来源，但防漂移扫描只盖 `src/*.mjs`——**index.mjs 两处登录入口 URL 仍内联 `https://www.croli.net/`**（浏览器登录失败回退 authorize、桌面导入 authorize）。域名迁移探针实证：只改 context.mjs 域名时 INVITE_PAGE 跟随新域，而 index.mjs 两处登录 URL 仍指旧域（端点分裂），且 round25 扫描不报。
+- **修复**：context.mjs 新增 `WEBSITE = "https://www.croli.net/"` 单一来源，`INVITE_PAGE` 改由 `${WEBSITE}invite/` 派生；index.mjs 两处内联改 `url: WEBSITE`。修复后探针：index.mjs 内联字面量 0、WEBSITE 引用 2、迁移单点改即全跟随。
+- **本轮其余自检（无新缺陷）**：模型声明契约逐字段核对（staticModels 双形态 modalities+capabilities、双拼写 tool_call+toolcall、api.id、limit、free:false、variants；liveModelEntry 未知模型保守 reasoning:false+空 variants）；quota usage()/usageWindow 五类形状闸；authUsage 余额窗口无 try/catch 但 balance 已在 fetchCredits:271 预校验有限（不对称无害）；fetchCredits/gatewayUrl origin+路径前缀闸；check.mjs 覆盖面。**活体 E2E 三路全验**：网关 chat 封禁账号 → 403 + 清晰申诉文案（本地熔断零上游流量）；GET /v1/models → croli 8/8 前缀正确；额度卡 → ⛔ 封禁文案 + Signed in 保留 + 立即签到按钮。
+- **测试/自检**：新增 round27 共 3 用例（防漂移扫描覆盖 index.mjs+src；INVITE_PAGE 由 WEBSITE 派生；index.mjs 登录入口引用 WEBSITE 恰 2 处、无字面量）；`scripts/check.mjs` 纳入 round27。全量 **264/264 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.26 — 第二十六轮自检：guard 并发文档漂移修正 + inFlight 诊断契约回归
 
 - **本轮全面自检未发现新的功能性缺陷**。逐模块复核 request-rewrite（stripModelPrefix 剥后空串不写回/applyStreamUsage 坏 stream_options 归一/rewriteJsonBody 零变化零序列化/mutator 异常吞掉不炸改写）、guard（加载逐字段定型 finite≥0/布尔严格 true/日键形状/cooldown 与 lastSeenAt 双 clamp/回拨跨日不清零防双花/takeChatSlot 循环复检 C1 并发不失守/排队预算 ≤5s/取消不扣名额）、store（fileOf 消毒防逃逸/同内容跳写/原子替换/失败清残骸）、usage-cache（gen 闸防 clear 竞态/SWR lastGood/等待超时不清 pending/时钟回拨 fresh 判假）、index 装配全段（renewFor 回放校验+过期清理/loader.fetch 首聊四闸：autoCheckin+response.ok+isChat+真实内容/refreshLeadFor TTL 动态/provider.models O7 空目录负缓存+401 expired+静态合并）、croli take/release 配对（take 失败早退不释放、成功后 finally 释放）均正确。
 - **唯一修正（🟢 文档/行为一致性）**：`takeChatSlot` 注释承诺「最小间隔 + 60s 滑窗 + 每日预算 + 并发上限」四道闸，但 `inFlight` 从未参与任何闸门判断——纯诊断计数（guardState 暴露），并发实际由宿主 `magpie.maxConcurrency=2` 治理。**探针实证**：minIntervalMs=0 时 6 个并发 take 全部成功、inFlight=6（无并发闸）；release 逐次递减、超额 release 归 0 不负。注释若继续声称 guard 级并发上限，会误导后续维护者调高宿主 maxConcurrency 时以为有本地兜底。现注释改为「三道本地闸 + inFlight 仅诊断、并发归宿主治理」。

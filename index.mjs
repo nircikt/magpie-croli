@@ -13,7 +13,7 @@
 // ⚠ 入口只导出 CroliPlusPlugin 与 _internal。多导出一个函数，magpie 会把它当成第二个插件。
 
 import { readFileSync } from "node:fs"
-import { PROVIDER, MODEL_SPECS, staticModels } from "./src/context.mjs"
+import { PROVIDER, MODEL_SPECS, staticModels, WEBSITE } from "./src/context.mjs"
 import {
   BASE,
   CREDITS_BALANCE,
@@ -236,7 +236,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       flow = await beginOAuth({ timeoutMs: 5 * 60_000 })
     } catch (error) {
       return {
-        url: "https://www.croli.net/",
+        url: WEBSITE,
         instructions: `无法准备浏览器登录：${String(error?.message ?? error)}`,
         method: "auto",
         opened: true,
@@ -454,7 +454,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         label: "从本机 Croli 客户端导入",
         async authorize() {
           return {
-            url: "https://www.croli.net/",
+            url: WEBSITE,
             instructions: "读取一次本机登录态并换取网关 Key；不会打开浏览器，之后可脱离客户端使用。",
             method: "auto",
             opened: true,
