@@ -83,12 +83,12 @@ export function usage({ plan, windows, error } = {}) {
     if (list.length > 0) {
       // error 会替代 windows 显示；有窗口时用 text-only 提示，保住已有读数。
       list.push(usageWindow({ name: "提示", textOnly: true, display: String(error) }))
-      return { plan: String(plan ?? "Croli"), windows: list }
+      return { plan: String(plan ?? "croli"), windows: list }
     }
-    return { plan: String(plan ?? "Croli"), windows: [], error: String(error) }
+    return { plan: String(plan ?? "croli"), windows: [], error: String(error) }
   }
   if (list.length === 0) {
-    return { plan: String(plan ?? "Croli"), windows: [], error: "额度暂不可用" }
+    return { plan: String(plan ?? "croli"), windows: [], error: "额度暂不可用" }
   }
-  return { plan: String(plan ?? "Croli"), windows: list }
+  return { plan: String(plan ?? "croli"), windows: list }
 }

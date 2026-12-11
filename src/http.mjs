@@ -14,6 +14,7 @@ export const CODES = Object.freeze({
   aborted: "aborted", // 499 用户/宿主主动取消（不是上游故障，不能触发 failover）
   upstreamUnavailable: "upstream_unavailable", // 503 上游 5xx
   upstreamTimeout: "upstream_timeout", // 504 超时
+  streamIdle: "stream_idle_timeout", // 504 SSE body 空闲看门狗（C4）
   upstreamError: "upstream_error", // 502 默认桶
   internalError: "internal_error", // 502 插件自身 bug
 })
@@ -22,10 +23,6 @@ export const CODES = Object.freeze({
 // 回 403「网络繁忙」。插件不显式设置时宿主会透传 `magpie/<版本>`，同样命中。
 export const OFFICIAL_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-
-export function baseHeaders(extra = {}) {
-  return { "user-agent": OFFICIAL_UA, accept: "application/json", ...extra }
-}
 
 export function jsonResponse(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
@@ -41,12 +38,6 @@ export function errorResponse(message, status, code, extra = {}) {
   if (signIn) out["x-magpie-sign-in"] = signIn
   if (retryAfter) out["retry-after"] = String(retryAfter)
   return jsonResponse({ error: { message: text, type: code, code, status } }, status, out)
-}
-
-export function upstreamError(message, status = 0) {
-  const error = new Error(String(message ?? ""))
-  if (status) error.status = status
-  return error
 }
 
 export async function readBody(response) {
@@ -76,11 +67,6 @@ export function errorText(body) {
     parts.push(String(body._text).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 300))
   }
   return parts.join(" · ").slice(0, 400)
-}
-
-export function abortSignal(signal, timeoutMs) {
-  if (signal) return signal
-  return Number(timeoutMs) > 0 ? AbortSignal.timeout(timeoutMs) : undefined
 }
 
 /**

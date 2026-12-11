@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 — 第四轮自检：护栏吞码修复 + SSE 空闲看门狗 + 首字节超时
+
+- **真 bug 修复**：`takeChatSlot` 抛出的护栏止损（429 滑窗/日预算/排队超时、403 封禁复检）原先落进网络 catch 被改写成 503 `upstream_unavailable`，宿主把本地止损当上游故障去 failover/重试。现独立 catch 保留原状态码；新增集成测试（日预算耗尽 → 429 且零上游请求）。
+- **C4 补齐**：SSE body 空闲看门狗 `watchSseIdle`（默认 60s，仅真实 `data:` 帧续期、keepalive 注释不续期；空闲到期 cancel 上游断连接并补错误帧 `stream_idle_timeout` + `[DONE]`；宿主取消安静 close）。挂死流不再占满 maxConcurrency=2；trackConversation 的 clone 读连带受保护。
+- **C3/C5 补齐**：首字节阶段自备时钟（headMs 默认 300s）与宿主取消合并进单一 AbortController；宿主 signal 不再使超时兜底失效；监听器 once + finally 移除防泄漏。
+- 整洁：删除死代码（context.mjs 死导出 PROVIDER_NAME、croli-account 局部 jwtSub、http.mjs baseHeaders/upstreamError/abortSignal、status.mjs rewriteRefusal、croli.mjs 未用 accountJwtOf 导入）；ICON 读取加 try/catch 降级（package.json 不随迁时不拖死插件加载）；catalogFailAt/recentRenewals 写入时顺带清过期条目防无界增长；显示名同步收尾（package.json providers.croli.name 与额度卡 plan 标签 → croli）。
+- 测试 64 → 71（看门狗 6 + 护栏集成 1）。
+
 ## 0.1.4 — 改名 croli + 官网图标
 
 - 插件显示名 `Croli 积分工作台 Croli Credits Studio` → `croli`（`package.json magpie.name`、`registry-entry.json name`、`index.mjs PROVIDER_NAME` 三处同步；provider id `croli` 与凭据不变）。

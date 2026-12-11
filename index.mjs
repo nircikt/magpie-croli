@@ -46,7 +46,12 @@ const catalogLock = createRefreshLock({ replayMs: 10 * 60_000 })
 const catalogFailAt = new Map()
 // icon 单一来源：package.json 的 magpie.icon（0.1.4 起为官网 alligator-mark.png）。
 // auth.icon 优先级高于 magpie.icon，硬编码旧 SVG 会把官网图标盖掉。
-const ICON = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).magpie?.icon ?? ""
+let ICON = ""
+try {
+  ICON = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).magpie?.icon ?? ""
+} catch {
+  ICON = "" // package.json 不随迁（宿主 bundle 场景）时降级无图标，不拖死整个插件加载。
+}
 
 function makeAuthResult({ access, refresh, expires, metadata, uid }) {
   // 铁律：凭据放顶层 key（不是 access），type:"success" 最后写防被展开覆盖。
@@ -189,7 +194,12 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     const stillValid = cached?.value && (!cached.value.expires || Number(cached.value.expires) > Date.now())
     if (cached && stillValid && Date.now() - cached.at < RENEWAL_REPLAY_MS) return cached.value
     const value = await refreshLock.run(`${PROVIDER}\n${uidOf(auth) || auth?.refresh}`, () => refreshAccount(auth))
-    if (value?.refresh) recentRenewals.set(fp, { value, at: Date.now() })
+    if (value?.refresh) {
+      recentRenewals.set(fp, { value, at: Date.now() })
+      // 长运行宿主：顺带清过期回放，Map 不随账号数×时间无界增长。
+      const cutoff = Date.now() - RENEWAL_REPLAY_MS
+      for (const [k, v] of recentRenewals) if (v.at < cutoff) recentRenewals.delete(k)
+    }
     return value
   }
 
@@ -233,7 +243,7 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     }
     if (creditResult.status === "fulfilled") {
       const value = creditResult.value
-      return { plan: "Croli", balance: `${value.balance} 积分`, windows, ...(actions ? { actions } : {}) }
+      return { plan: "croli", balance: `${value.balance} 积分`, windows, ...(actions ? { actions } : {}) }
     }
     const reason = creditResult.reason
     const rejected = isAccountSessionRejected(reason)
@@ -245,9 +255,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       : `${reason?.message ?? reason}；模型调用不受影响`
     if (windows.length > 0) {
       windows.push(usageWindow({ name: "提示", textOnly: true, display: message }))
-      return { plan: "Croli", windows, signIn: "kept", ...(actions ? { actions } : {}) }
+      return { plan: "croli", windows, signIn: "kept", ...(actions ? { actions } : {}) }
     }
-    return { plan: "Croli", windows: [], error: message, signIn: "kept", ...(actions ? { actions } : {}) }
+    return { plan: "croli", windows: [], error: message, signIn: "kept", ...(actions ? { actions } : {}) }
   }
 
   const doCheckin = async (auth, { manual = false } = {}) => {
@@ -414,6 +424,8 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
             throw Object.assign(new Error("Croli 网关 API Key 已失效，请重新导入或更换"), { signIn: "expired" })
           }
           catalogFailAt.set(ck, Date.now())
+          // 长运行宿主：顺带清过期失败标记，Map 不随账号数×时间无界增长。
+          for (const [k, at] of catalogFailAt) if (Date.now() - at >= 30_000) catalogFailAt.delete(k)
           // 目录失败：交回静态表（宿主会保留已列出的模型）。
           return fallback
         }

@@ -35,16 +35,6 @@ function accountJwt(auth) {
   return secret(auth?.metadata?.croliAccessToken)
 }
 
-function jwtSub(token) {
-  try {
-    const part = String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
-    const payload = JSON.parse(Buffer.from(part, "base64").toString("utf8"))
-    return secret(payload.sub)
-  } catch {
-    return ""
-  }
-}
-
 function expectedUid(auth) {
   return secret(auth?.metadata?.userId || auth?.uid)
 }

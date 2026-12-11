@@ -5,7 +5,7 @@
 // （而不是在本地编一个错误、让用户误以为插件坏了）。
 
 import { deviceSignHeaders } from "./device-sign.mjs"
-import { accountJwtOf, rawCredentialOf } from "./credential.mjs"
+import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
@@ -245,11 +245,86 @@ function gatewayUrl(input) {
   return url.toString()
 }
 
+const SSE_IDLE_MS = 60_000
+const HEAD_TIMEOUT_MS = 300_000
+
+/**
+ * C4 空闲看门狗：pull 循环 + 每次 read 与「剩余空闲预算」race。
+ * 只有非空 data: 帧（[DONE] 除外）续期 lastDataAt；`: keepalive` 注释不续期。
+ * 空闲到期：cancel 上游 reader（断连接），补一条错误帧 + [DONE] 再 close，宿主不会挂死在半死流上。
+ * 宿主取消：安静 close，不注入错误帧（499 语义在首字节阶段处理）。
+ */
+function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let lastDataAt = Date.now()
+  let pending = ""
+  const noteLines = (text) => {
+    pending += text
+    let idx
+    while ((idx = pending.indexOf("\n")) >= 0) {
+      const line = pending.slice(0, idx).replace(/\r$/, "")
+      pending = pending.slice(idx + 1)
+      if (!line.startsWith("data:")) continue
+      const payload = line.slice(5).trim()
+      if (payload && payload !== "[DONE]") lastDataAt = Date.now()
+    }
+  }
+  const idleEnd = (controller) => {
+    if (hostSignal?.aborted) {
+      controller.close()
+      return reader.cancel().catch(() => {})
+    }
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+      error: {
+        message: `Croli 上游流空闲超时（${Math.round(idleMs / 1000)}s 无 data 帧），已断开连接`,
+        type: CODES.streamIdle,
+        code: CODES.streamIdle,
+        status: 504,
+      },
+    })}\n\n`))
+    controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+    controller.close()
+    return reader.cancel().catch(() => {})
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      const remaining = idleMs - (Date.now() - lastDataAt)
+      if (remaining <= 0) return idleEnd(controller)
+      let timer
+      let chunk
+      try {
+        chunk = await Promise.race([
+          reader.read(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("sse idle")), remaining)
+            timer.unref?.()
+          }),
+        ])
+      } catch {
+        return idleEnd(controller)
+      } finally {
+        clearTimeout(timer)
+      }
+      if (chunk.done) {
+        controller.close()
+        return
+      }
+      controller.enqueue(chunk.value)
+      noteLines(decoder.decode(chunk.value, { stream: true }))
+    },
+    cancel() {
+      return reader.cancel().catch(() => {})
+    },
+  })
+}
+
 /**
  * OpenAI 兼容请求直通：只改鉴权、模型前缀与 stream usage，
  * messages / system / tools 保持原样；Response 原样交回，不读流。
  */
-export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity } = {}) {
+export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, idleMs = SSE_IDLE_MS, headMs = HEAD_TIMEOUT_MS } = {}) {
   let key
   let url
   try {
@@ -289,16 +364,36 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     return errorResponse(error.message, error.status || 429, error.code || CODES.rateLimited)
   }
   let slotTaken = false
+  // C3/C5：宿主 signal 不带超时语义（甚至可能被吞），首字节阶段必须自备时钟：
+  // 宿主取消 + headMs 合并进一个 controller；响应头到达后清定时器，流阶段交给 C4 空闲看门狗。
+  const hostSignal = init?.signal ?? request?.signal ?? null
+  const ctrl = new AbortController()
+  const onHostAbort = () => ctrl.abort(hostSignal?.reason)
+  if (hostSignal) {
+    if (hostSignal.aborted) ctrl.abort(hostSignal.reason)
+    else hostSignal.addEventListener("abort", onHostAbort, { once: true })
+  }
+  const headTimer = setTimeout(() => ctrl.abort(new DOMException("Croli 首字节超时", "TimeoutError")), headMs)
+  headTimer.unref?.()
   try {
     await takeChatSlot(auth)
     slotTaken = true
+  } catch (error) {
+    // 护栏止损（429 窗口/日预算/排队超时、403 封禁复检）保留原状态码：
+    // 落进网络 catch 会被改写成 503，宿主把本地止损当上游故障去 failover/重试。
+    clearTimeout(headTimer)
+    hostSignal?.removeEventListener("abort", onHostAbort)
+    return errorResponse(error.message, error.status || 429, error.code || CODES.rateLimited)
+  }
+  try {
     const response = await fetchImpl(url, {
       method,
       headers,
       body,
-      signal: init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000),
+      signal: ctrl.signal,
       redirect: "error",
     })
+    clearTimeout(headTimer)
     if (response.status === 429 || response.status >= 500) noteGuardFailure(auth, { status: response.status })
     else if (response.ok) noteGuardSuccess(auth)
     if (response.status === 429) {
@@ -384,20 +479,30 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         return new Response(sse, { status: response.status, headers })
       }
     }
+    // C4：SSE body 空闲看门狗——只有真实 data: 帧续期，keepalive 注释不续期；
+    // 空闲到期断上游并补一条错误帧 + [DONE]，宿主不会在半死流上挂死。
+    if (response.ok && ctype.includes("text/event-stream") && response.body) {
+      const headers = new Headers(response.headers)
+      headers.delete("content-length")
+      headers.delete("content-encoding")
+      return new Response(watchSseIdle(response.body, { idleMs, hostSignal }), { status: response.status, headers })
+    }
     return response
   } catch (error) {
-    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"
     // 用户/宿主主动取消（signal.aborted）是 499，不是上游故障；
     // 否则网关会把取消当 504 去 failover/重试，制造无谓的上游压力。
-    if (init?.signal?.aborted || request?.signal?.aborted) {
+    if (hostSignal?.aborted) {
       return errorResponse("请求已取消", 499, CODES.aborted)
     }
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError" || ctrl.signal.aborted
     return errorResponse(
       `Croli 网关${timeout ? "超时" : "网络错误"}：${error?.message ?? error}`,
       timeout ? 504 : 503,
       timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
     )
   } finally {
+    clearTimeout(headTimer)
+    hostSignal?.removeEventListener("abort", onHostAbort)
     if (slotTaken) releaseChatSlot(auth)
   }
 }

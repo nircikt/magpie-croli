@@ -4,7 +4,7 @@
 // 静态表只做「目录拉不到」时的兜底，live 目录永远优先。
 
 export const PROVIDER = "croli"
-export const PROVIDER_NAME = "Croli"
+
 export const BASE = "https://ds.croli.net/v1"
 export const CREDITS_BASE = "https://ds.croli.net/credits"
 export const RELAY_SEARCH = "https://api.croli.net/relay/api/relay/search"
