@@ -38,7 +38,7 @@ import { accountJwtOf, credentialKindOf, fingerprint, uidOf } from "./src/creden
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { usage, usageWindow } from "./src/quota.mjs"
-import { CODES, OFFICIAL_UA } from "./src/http.mjs"
+import { CODES, OFFICIAL_UA, isBanned } from "./src/http.mjs"
 
 const PROVIDER_NAME = "croli"
 // 动态目录缓存：成功回放 10 分钟、失败 30 秒内不再打上游（宿主每次展开列表都会问一次）。
@@ -362,7 +362,9 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
     }
     const reason = creditResult.reason
     const rejected = isAccountSessionRejected(reason)
-    const banned = /banned|封禁|被封/i.test(String(reason?.message ?? ""))
+    // 0.1.21：与网关/护栏统一走 isBanned（须 403 + 封禁文案，读 data 信封）——
+    // 旧纯文案正则把 502/503/429 里偶含「banned/封禁」字样的瞬态错误误显示成永久封禁申诉文案。
+    const banned = isBanned(reason?.status, reason?.data ?? { message: reason?.message })
     const message = banned
       ? "⛔ 账号已被上游封禁（403 User has been banned）：模型调用与账户侧自动化均已停止；积分仍在账户里。请通过 Croli 官方条款页联系邮箱申诉，或使用官方客户端与合规账号"
       : rejected

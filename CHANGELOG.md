@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.20 — 第二十轮自检：OAuth 坏形状错误定型 + 轮换 refresh_token 自愈
+## 0.1.21 — 第二十一轮自检：额度卡封禁判定统一 isBanned
+
+- **额度卡封禁判定漂移（🟠 一致性缺口）**：`authUsage` 用纯文案正则 `/banned|封禁|被封/i.test(reason.message)` 判封禁，未走 0.1.18 统一的 `isBanned(status, body)`（须 403 + 封禁文案、读 data 信封）。双向缺口：① 502/503/429 等瞬态错误文案偶含「banned/封禁」字样 → 误显示「账号已被上游封禁…模型调用与账户侧自动化均已停止」永久申诉文案，误导用户以为被封；② 真实 403 封禁若文案在 data 信封而 message 未扁平化 → 漏判。现统一 `isBanned(reason?.status, reason?.data ?? { message: reason?.message })`。
+- **探针实证**：502/503/429 含封禁字样 旧 inline=true（误判）→ 新=false；403 真实封禁（data 信封）旧 inline=false（漏判）→ 新=true；403 裸文案 两者均 false。usage 卡集成：502「banned word」→ 提示保留「模型调用不受影响」不含封禁申诉；403「User has been banned」→ 含「账号已被上游封禁」。
+- **跨模块集成复核（无新缺口）**：fetchCredits 已校验 balance finite（余额窗口安全）、trial 窗口 finite 闸 + try/catch 降级；guard 退避 15s→×2 cap 15min、时钟回拨 clamp、日预算/滑窗/并发循环复检齐全；usage-cache SWR 代数闸防 clear 竞态（同步段无 await 不可交错）；store 同步写无 tmp 碰撞；withAccountSessionRecovery 单飞续期 + 单次重试有界；recordDailyConversation 未来日键守卫 + 按账号日合并并发。
+- **测试/自检**：新增 round21 共 3 用例（isBanned 契约/502 不误判封禁/403 真封禁）；`scripts/check.mjs` 纳入 round21。全量 **234/234 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.20 — 第二十轮自检：OAuth 坏形状错误定型 + 轮换 refresh_token 自愈
 
 - **OAuth 坏形状 200 抛裸 Error（🟠 契约缺口）**：`exchangeOAuthCode`/`refreshOAuthToken` 在 200 但缺 access_token/有效 expires_in 时抛裸 `new Error(...)`（status/code 均 undefined），违背本模块 `tokenRequest`「错误必须带 status/code」约定，宿主无法分类。现统一附 `status:502, code:upstream_error`。探针：修复前 status undefined，修复后 502/upstream_error；invalid_grant 仍 401/sign_in_required 不回退。
 - **续期坏形状丢弃已轮换的一次性 refresh_token（🟠 自愈缺口）**：Clerk refresh_token 一次性轮换，`refreshOAuthToken` 缺 access_token 抛错时，响应里已轮换的新 refresh_token 被丢弃——旧 token 已消耗，下次续期 invalid_grant 永久掉登录。0.1.13 已为「access_token 存在但无 sub」分支做了 salvage，此「缺 access_token」变体却漏。现 `refreshOAuthToken` 坏形状错误携带 `rotatedRefresh`，`refreshAccount` 捕获后经 `salvageRotatedRefresh` 尽力写回磁盘血缘（保留原 access_token），官方客户端下次续期自愈。集成测试：坏形状 200 带 rotated_rt → 磁盘 refresh_token 写回 rotated_rt、access_token 保留；无新轮换（回退已消耗值）→ 不写回。
