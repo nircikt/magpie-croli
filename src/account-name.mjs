@@ -6,7 +6,9 @@
 const IDENTIFIER = /^(?:iam::|urn:|[0-9a-f]{8}-[0-9a-f]{4}-)/i
 
 export function maskPhone(value) {
-  const digits = String(value ?? "").replace(/[^\d]/g, "")
+  let digits = String(value ?? "").replace(/[^\d]/g, "")
+  // G3：13 位且 86 开头剥国家码，避免打码前三位混入 86。
+  if (digits.length === 13 && digits.startsWith("86")) digits = digits.slice(2)
   if (digits.length < 11) return ""
   return `${digits.slice(0, 3)}****${digits.slice(-4)}`
 }
@@ -16,16 +18,18 @@ export function looksLikeIdentifier(value) {
   return !text || IDENTIFIER.test(text) || /^[0-9a-f]{32,}$/i.test(text)
 }
 
-export function accountLabelOf(metadata = {}) {
-  const phone = maskPhone(metadata.phone || metadata.phoneNumber || "")
+export function accountLabelOf(metadata) {
+  const md = metadata ?? {}
+  const phone = maskPhone(md.phone || md.phoneNumber || "")
   if (phone) return phone
-  const email = String(metadata.email || "").trim()
+  const email = String(md.email || "").trim()
   if (email && email.includes("@")) return email
-  const name = String(metadata.name || metadata.nickname || metadata.username || "").trim()
+  const raw = md.name || md.nickname || md.username || ""
+  const name = typeof raw === "string" ? raw.trim() : ""
   if (name && !looksLikeIdentifier(name)) return name.slice(0, 40)
   return ""
 }
 
-export function resolveAccountLabel(metadata = {}) {
+export function resolveAccountLabel(metadata) {
   return accountLabelOf(metadata)
 }

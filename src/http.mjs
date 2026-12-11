@@ -45,7 +45,11 @@ export async function readBody(response) {
     const text = await response.text()
     if (!text) return {}
     try {
-      return JSON.parse(text)
+      const parsed = JSON.parse(text)
+      // B2：字面量 null / 非对象（数字/字符串/布尔）归一为 {_text}，
+      // 否则下游 data.balance 对 null 抛无形状 TypeError。
+      if (parsed === null || typeof parsed !== "object") return { _text: text }
+      return parsed
     } catch {
       return { _text: text }
     }

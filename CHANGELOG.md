@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.6 — 第五轮自检：6 真 bug 修复 + 看门狗硬化
+
+- **D1/D2 oauth 放弃流程崩溃**：登录被放弃（宿主不调 wait）时超时 reject 无 handler → unhandledRejection 崩进程；listen 失败不清定时器/不关 server。现 `done.catch(()=>{})` 兜底（wait 仍向真实调用者抛错）、listen 失败 finish+close、timer unref、finish 内 removeEventListener、预取消 signal 直接 throw 不起 listen。
+- **B1 坏 resetsAt 杀整卡**：`trial.nextResetAt` 巨数/NaN/Infinity 使 toISOString 抛 RangeError，整张额度卡全丢。toIso 数字分支加 finite/范围/≤0 守卫；authUsage _trial 窗口构造包 try/catch，坏窗口只丢自己。
+- **C1 护栏取号竞态**：检查与改写隔 await，并发同读同睡同醒（实测窗口 21/20、日预算 501/500、间隔 0ms）。改循环复检：睡醒重算三上限，最后一轮检查→改写同步，并发按微任务顺序被最小间隔推开。
+- **B2 上游 200 body=null**：readBody 原样透传 null → 下游 TypeError 无形状。非对象解析结果归一 `{_text}`。
+- **H1 已消费 Request**：`request.clone().text()` 在 try 外裸 reject "unusable"。包 try/catch → 可读 400。
+- **J13 测试时区炸弹**：guard.test 用 UTC 日期当 chatDay，UTC+8 凌晨必挂。改 `localDayKey()`。
+- 顺手：C2 refresh-lock 回放加过期校验；A1 run() 内顺带 sweep、replayMs=0 不存条目；G1-G3 显示名挡 null/对象 name、maskPhone 剥 86；看门狗 closed 标志防 cancel 竞态、pending 1MB 上限、网络错误与空闲文案区分。
+- 审计误报剔除：store.writeJson 本就原子（tmp+rename）、oauth port 0/state/PKCE/expires_in 均正确——源码复核后不修。
+- 测试 71 → 81（round5 十用例）。
+
 ## 0.1.5 — 第四轮自检：护栏吞码修复 + SSE 空闲看门狗 + 首字节超时
 
 - **真 bug 修复**：`takeChatSlot` 抛出的护栏止损（429 滑窗/日预算/排队超时、403 封禁复检）原先落进网络 catch 被改写成 503 `upstream_unavailable`，宿主把本地止损当上游故障去 failover/重试。现独立 catch 保留原状态码；新增集成测试（日预算耗尽 → 429 且零上游请求）。

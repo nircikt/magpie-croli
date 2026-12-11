@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { accountGuardState, recordDailyConversation } from "../src/croli-account.mjs"
-import { assertGuardAllowed, guardOf, guardState, markGuardBanned, noteGuardFailure, releaseChatSlot, takeChatSlot } from "../src/guard.mjs"
+import { assertGuardAllowed, guardOf, guardState, localDayKey, markGuardBanned, noteGuardFailure, releaseChatSlot, takeChatSlot } from "../src/guard.mjs"
 
 const authOf = (id) => ({ access: `csk_${id}`, uid: id, metadata: { userId: id, croliAccessToken: "x.y.z" } })
 
@@ -45,7 +45,7 @@ test("429 退避：冷却期本地拒绝，不重试上游", async () => {
 test("首聊日上限：当天结算后只本地返回，零上游请求", async () => {
   const auth = authOf("guard-daily")
   guardOf(auth).chatDone = true
-  guardOf(auth).chatDay = new Date().toISOString().slice(0, 10)
+  guardOf(auth).chatDay = localDayKey()
   let calls = 0
   const fetchImpl = async () => { calls++; return new Response("{}", { status: 200 }) }
   const r = await recordDailyConversation(auth, "m", { fetchImpl })

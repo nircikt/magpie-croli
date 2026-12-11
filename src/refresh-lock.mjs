@@ -12,13 +12,18 @@ export function createRefreshLock({ replayMs = 60_000, now = Date.now } = {}) {
     async run(key, fn) {
       const k = String(key)
       const cached = done.get(k)
-      if (cached && now() - cached.at < replayMs) return cached.value
+      // C2：回放也校验过期，不把已过��凭据回放最长 60s。
+      if (cached && now() - cached.at < replayMs && (!cached.value?.expires || Number(cached.value.expires) > now())) return cached.value
       const running = inflight.get(k)
       if (running) return running
       const promise = (async () => {
         try {
           const value = await fn()
-          done.set(k, { value, at: now() })
+          // A1：顺带清扫过期条目防无界增长；replayMs=0（checkinLock）不存纯垃圾。
+          if (replayMs > 0) {
+            done.set(k, { value, at: now() })
+            for (const [dk, entry] of done) if (now() - entry.at >= replayMs) done.delete(dk)
+          }
           return value
         } finally {
           inflight.delete(k)

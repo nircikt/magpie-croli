@@ -19,7 +19,10 @@ export class QuotaShapeError extends Error {
 function toIso(value) {
   if (value == null || value === "") return undefined
   if (typeof value === "number") {
+    // B1/B5：NaN/Infinity/巨数会让 toISOString 抛 RangeError 杀整卡；0/负数视缺省。
+    if (!Number.isFinite(value) || value <= 0) return undefined
     const ms = value > 1e12 ? value : value * 1000
+    if (ms > 8.64e15) return undefined
     return new Date(ms).toISOString()
   }
   const text = String(value)

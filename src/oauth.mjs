@@ -99,20 +99,29 @@ export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}
  * wait() 成功解析出 { code, state }；超时/取消抛错；close() 幂等。
  */
 export async function startLoopback({ state, path = "/callback", timeoutMs = 5 * 60_000, signal } = {}) {
+  // 预取消：根本不起 listen，避免句柄滞留（0.1.6 D3）。
+  if (signal?.aborted) throw new Error("登录已取消")
   const server = createServer()
   let settle
+  let finished = false
+  let timer
+  let finish
+  let doneReject
+  const onAbort = () => finish?.(doneReject, new Error("登录已取消"))
   const done = new Promise((resolve, reject) => {
-    let finished = false
-    const finish = (fn, value) => {
+    doneReject = reject
+    finish = (fn, value) => {
       if (finished) return
       finished = true
       clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
       fn(value)
       server.close(() => {})
     }
-    const timer = setTimeout(() => finish(reject, new Error("登录超时：等待浏览器回调超过 5 分钟")), timeoutMs)
-    signal?.addEventListener("abort", () => finish(reject, new Error("登录已取消")), { once: true })
-    // signal 在 startLoopback 之前就已 aborted：addEventListener 不会补触发，wait() 会白等 5 分钟。
+    timer = setTimeout(() => finish(reject, new Error("登录超时：等待浏览器回调超过 5 分钟")), timeoutMs)
+    timer.unref?.()
+    signal?.addEventListener("abort", onAbort, { once: true })
+    // signal 在 startLoopback 之前就已 aborted：上面已直接 throw，这里兜底 setup 期间取消。
     if (signal?.aborted) finish(reject, new Error("登录已取消"))
     server.on("request", (req, res) => {
       const url = new URL(req.url, "http://127.0.0.1")
@@ -123,7 +132,6 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
       const error = url.searchParams.get("error")
       if (error) {
         res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end("<h2>登录未完成</h2><p>请回到 Magpie 查看错误后重试。</p>")
-        clearTimeout(timer)
         finish(reject, new Error(url.searchParams.get("error_description") || error))
         return
       }
@@ -136,10 +144,12 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
         "<!doctype html><meta charset=\"utf-8\"><title>Croli</title><h2>登录回调已收到</h2><p>可以关闭此页面并返回 Magpie。</p>",
       )
-      clearTimeout(timer)
       finish(resolve, { code, state: returned })
     })
   })
+  // D1：登录被放弃（宿主不调 wait）时超时/错误的 reject 不得变成 unhandledRejection 崩进程；
+  // wait() 返回同一个 promise，真实调用者仍会拿到错误。
+  done.catch(() => {})
   const ready = new Promise((resolve, reject) => {
     server.once("error", reject)
     server.listen(0, "127.0.0.1", () => {
@@ -147,7 +157,13 @@ export async function startLoopback({ state, path = "/callback", timeoutMs = 5 *
       resolve()
     })
   })
-  await ready
+  try {
+    await ready
+  } catch (error) {
+    // D2：listen 失败（占用/防火墙）要清定时器、settle done、关 server，不留 5 分钟尾巴。
+    finish?.(doneReject, error)
+    throw error
+  }
   return {
     redirectUri: `http://127.0.0.1:${settle}${path}`,
     wait: () => done,

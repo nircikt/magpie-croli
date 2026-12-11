@@ -218,15 +218,19 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       const value = creditResult.value
       const trial = value.trial
       if (trial && Number.isFinite(trial.used) && Number.isFinite(trial.dailyLimit) && trial.dailyLimit > 0) {
-        windows.push(
-          usageWindow({
-            name: "今日免费额度",
-            used: trial.used,
-            limit: trial.dailyLimit,
-            unit: "积分",
-            resetsAt: trial.nextResetAt,
-          }),
-        )
+        try {
+          windows.push(
+            usageWindow({
+              name: "今日免费额度",
+              used: trial.used,
+              limit: trial.dailyLimit,
+              unit: "积分",
+              resetsAt: trial.nextResetAt,
+            }),
+          )
+        } catch {
+          // B1：坏 resetsAt 等只丢这一个窗口，不杀整张额度卡（余额窗口保留）。
+        }
       }
       windows.push(usageWindow({ name: "积分余额", balance: value.balance, unit: "积分", display: `余额 ${value.balance} 积分` }))
     }

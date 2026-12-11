@@ -260,8 +260,11 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
   const encoder = new TextEncoder()
   let lastDataAt = Date.now()
   let pending = ""
+  let closed = false
   const noteLines = (text) => {
     pending += text
+    // H2：畸形上游持续无换行字节流时 pending 无界增长；超 1MB 按空闲断流。
+    if (pending.length > 1_048_576) pending = ""
     let idx
     while ((idx = pending.indexOf("\n")) >= 0) {
       const line = pending.slice(0, idx).replace(/\r$/, "")
@@ -271,25 +274,29 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
       if (payload && payload !== "[DONE]") lastDataAt = Date.now()
     }
   }
-  const idleEnd = (controller) => {
+  const idleEnd = (controller, readError = false) => {
+    if (closed) return
+    closed = true
     if (hostSignal?.aborted) {
-      controller.close()
+      try { controller.close() } catch {}
       return reader.cancel().catch(() => {})
     }
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({
-      error: {
-        message: `Croli 上游流空闲超时（${Math.round(idleMs / 1000)}s 无 data 帧），已断开连接`,
-        type: CODES.streamIdle,
-        code: CODES.streamIdle,
-        status: 504,
-      },
-    })}\n\n`))
-    controller.enqueue(encoder.encode("data: [DONE]\n\n"))
-    controller.close()
+    // H3：read 拒绝（网络错误）与真空闲的文案区分，别误导排障。
+    const message = readError
+      ? "Croli 上游流读取中断（网络错误或连接被重置），已断开连接"
+      : `Croli 上游流空闲超时（${Math.round(idleMs / 1000)}s 无 data 帧），已断开连接`
+    try {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+        error: { message, type: CODES.streamIdle, code: CODES.streamIdle, status: 504 },
+      })}\n\n`))
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+      controller.close()
+    } catch {}
     return reader.cancel().catch(() => {})
   }
   return new ReadableStream({
     async pull(controller) {
+      if (closed) return
       const remaining = idleMs - (Date.now() - lastDataAt)
       if (remaining <= 0) return idleEnd(controller)
       let timer
@@ -303,18 +310,21 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
           }),
         ])
       } catch {
-        return idleEnd(controller)
+        return idleEnd(controller, true)
       } finally {
         clearTimeout(timer)
       }
+      if (closed) return
       if (chunk.done) {
-        controller.close()
+        closed = true
+        try { controller.close() } catch {}
         return
       }
       controller.enqueue(chunk.value)
       noteLines(decoder.decode(chunk.value, { stream: true }))
     },
     cancel() {
+      closed = true
       return reader.cancel().catch(() => {})
     },
   })
@@ -346,7 +356,15 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   if (!Object.keys(headers).some((name) => name.toLowerCase() === "content-type")) headers["content-type"] = "application/json"
 
   let body = init?.body
-  if (body === undefined && request) body = await request.clone().text()
+  if (body === undefined && request) {
+    // H1：宿主传已消费的 Request 时 clone().text() 抛裸 "unusable"；
+    // 必须归一成可读 400，不让 forwardRequest 裸 reject 到宿主 fetch 层。
+    try {
+      body = await request.clone().text()
+    } catch (error) {
+      return errorResponse(`请求体无法读取：${error?.message ?? error}`, 400, CODES.invalidRequest)
+    }
+  }
   if (typeof body === "string") {
     body = rewriteJsonBody(body, [stripModelPrefix("croli"), ...(includeUsage ? [ensureStreamUsage] : [])])
   }
