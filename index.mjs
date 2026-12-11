@@ -525,7 +525,15 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           // 不得合成首聊事件（旧实现任意 ok 非 SSE body 都计，GET /v1/models 也领奖）。
           let isChat = false
           try {
-            const u = typeof fetchInput === "string" ? fetchInput : fetchInput instanceof Request ? fetchInput.url : String(fetchInput?.url ?? "")
+            // 0.1.37：与 croli.gatewayUrl 同口径——fetch 允许 URL 对象作 input。
+            // 旧式对 URL 对象读 `.url`（undefined）→ new URL("") 抛错被吞 → isChat=false，
+            // 请求正常转发但首聊上报静默丢失。字符串 / URL / Request /  Hosting 自定义对象都要归一。
+            const u =
+              typeof fetchInput === "string" || fetchInput instanceof URL
+                ? String(fetchInput)
+                : fetchInput instanceof Request
+                  ? fetchInput.url
+                  : String(fetchInput?.url ?? "")
             isChat = new URL(u).pathname.endsWith("/chat/completions")
           } catch {}
           if (!isChat) return response

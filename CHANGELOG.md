@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.37
+- 修复 loader.fetch 首聊判定的 URL input 缺口：`gatewayUrl`（forwardRequest 使用）本就支持 `URL` 对象（`input.toString()`），但 loader 的 `isChat` 只读 `fetchInput.url`——`URL` 对象上没有该属性，得到空串，`new URL("")` 抛错被 catch 吞掉，`isChat=false`。结果：请求正常转发且返回 200、SSE 有真实内容，但首聊上报静默丢失（当日 daily 任务不结算）。
+- 探针取证（端到端 mock：SSE 真实 content 帧 + /ops/home 计数）：字符串 input → `chatCalls=1, opsHome=1`；`new URL(CHAT)` → `chatCalls=1, opsHome=0`。修复后两者均 `opsHome=1`。
+- 修复口径与 `gatewayUrl` 对齐：`string | URL` → `String(input)`，`Request` → `.url`，其他宿主自定义对象 → `.url ?? ""`。
+- 回归 round37（3 用例）：字符串/URL 双路径均触发首聊上报、非 chat/completions 路径不误触、零内容 SSE 仍不领奖。全量 297/297、CHECK PASS（round6-round37，32 文件）。已推 main。
 ## 0.1.36
 - 修复 auth.refresh 钩子内 refreshLead 的重复逻辑漂移：钩子内联 `Math.max(60_000, Math.min((expires-now)/3, 40min))`，与 `refreshLeadFor`（0.1.30 起的单一来源）不同步——后者对 `ttl<=0` 返回 5min 兜底，前者缺该守卫，`Math.max(60_000, 负数)` 落到 **60 秒**。续期耗时超过令牌 TTL（极短 expires_in 或慢 relay 目录）时，宿主会每 60s 反复续期，每次消耗一枚一次性 refresh_token（token churn）。现改为 `provider.refreshLead = refreshLeadFor(result)`，删掉重复表达式。
 - 探针取证（端到端 mock：oauth token → relay 目录 → 身份链）：`expires_in=1s` + relay 延迟 1.5s 使续期返回时 `ttl=-505ms`，修复前 `refreshLead=60000ms`，修复后 `300000ms`；正常 `expires_in=3600s` 前后一致（`1199999ms ≈ ttl/3`，未回归）。
