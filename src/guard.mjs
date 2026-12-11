@@ -7,6 +7,7 @@
 
 import { CODES, isBanned } from "./http.mjs"
 import { fingerprint, rawCredentialOf } from "./credential.mjs"
+import { isNumericLike } from "./numeric.mjs"
 import { fileOf, readJson, writeJson } from "./store.mjs"
 
 const guards = new Map()
@@ -78,7 +79,10 @@ export function guardOf(auth) {
     if (saved && typeof saved === "object" && !Array.isArray(saved)) {
       // 0.1.10：逐字段定型——损坏存档（dayCount:"abc" / backoffMs:"abc" / banned:"false" / 1e309）
       // 曾让日预算被字符串拼接永久绕过、退避 NaN 被吞、误封。数值 finite+非负，布尔严格 true，日键形状校验。
-      const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0 }
+      // 0.1.38：改用 numeric 的严格定型——旧 `Number(v)` + finite 会把 true→1、[500]→500 洗成
+      // 合法存档：dayCount:[500] 直接把当日全部模型调用锁成 429，backoffMs:true 把 15s 退避
+      // 缩成 1ms。布尔/数组/对象/null/空串一律归 0；有限数字与非空数字字符串照常放行。
+      const num = (v) => (isNumericLike(v) && Number(v) >= 0 ? Number(v) : 0)
       const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : "")
       for (const k of PERSISTED) {
         if (saved[k] === undefined) continue

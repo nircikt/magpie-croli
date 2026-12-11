@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.38
+- 修复 guard 持久化存档的裸 `Number()` 定型缺口（0.1.35/0.1.37「金额/计数统一严格定型」的最后一处遗漏）：`num(v)` 走 `numeric.isNumericLike`，布尔/数组/对象/null/空串一律归 0，有限数字与非空数字字符串照常放行。
+- 探针取证（预置损坏存档后 guardOf + takeChatSlot）：修复前 `dayCount:[500]` → 载入 500 → **当日全部模型调用本地 429「今日请求预算已用尽」**；`backoffMs:true` → 1ms（15s 退避形同虚设）；`[1]`/`{}`/`null` 同样被强转成 1/0。修复后这些坏形状全部归 0、`takeChatSlot` 正常；合法 `500`/`"500"`/`"15"`/`0` 不受影响，`-3` 仍归 0。
+- 回归 round38（2 用例）：7 类坏形状归 0 且不锁号、合法数字/数字字符串不回归。全量 299/299、CHECK PASS（round6-round38，33 文件）。已推 main。
 ## 0.1.37
 - 修复 loader.fetch 首聊判定的 URL input 缺口：`gatewayUrl`（forwardRequest 使用）本就支持 `URL` 对象（`input.toString()`），但 loader 的 `isChat` 只读 `fetchInput.url`——`URL` 对象上没有该属性，得到空串，`new URL("")` 抛错被 catch 吞掉，`isChat=false`。结果：请求正常转发且返回 200、SSE 有真实内容，但首聊上报静默丢失（当日 daily 任务不结算）。
 - 探针取证（端到端 mock：SSE 真实 content 帧 + /ops/home 计数）：字符串 input → `chatCalls=1, opsHome=1`；`new URL(CHAT)` → `chatCalls=1, opsHome=0`。修复后两者均 `opsHome=1`。
