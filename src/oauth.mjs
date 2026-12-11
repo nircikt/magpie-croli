@@ -97,7 +97,8 @@ export async function exchangeOAuthCode({ code, redirectUri, verifier, clientId 
   const refreshToken = cleanRefreshToken(data?.refresh_token, "")
   const expiresIn = Number(data?.expires_in)
   if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
-    throw new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in（0<x≤10年）")
+    // 0.1.20：坏形状 200 也带 status/code（与本模块 tokenRequest「错误必须带 status/code」约定一致）。
+    throw Object.assign(new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in（0<x≤10年）"), { status: 502, code: CODES.upstreamError })
   }
   return { accessToken, refreshToken, expiresIn }
 }
@@ -111,7 +112,13 @@ export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}
   const accessToken = String(data?.access_token ?? "")
   const expiresIn = Number(data?.expires_in)
   if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
-    throw new Error("Clerk 续期响应缺少 access_token 或有效 expires_in（0<x≤10年）")
+    // 0.1.20：坏形状 200 带 status/code，并附上已轮换的 refresh_token——一次性 token 已被上游消耗，
+    // 调用方（refreshAccount）据此尽力写回磁盘血缘自愈（与 0.1.13 无 sub 分支同款止损）。
+    throw Object.assign(new Error("Clerk 续期响应缺少 access_token 或有效 expires_in（0<x≤10年）"), {
+      status: 502,
+      code: CODES.upstreamError,
+      rotatedRefresh: cleanRefreshToken(data?.refresh_token, refreshToken),
+    })
   }
   return {
     accessToken,

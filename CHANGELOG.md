@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.19 — 第十九轮自检：邀请统计 finite≥0 闸门 + 全模块复核
+## 0.1.20 — 第二十轮自检：OAuth 坏形状错误定型 + 轮换 refresh_token 自愈
+
+- **OAuth 坏形状 200 抛裸 Error（🟠 契约缺口）**：`exchangeOAuthCode`/`refreshOAuthToken` 在 200 但缺 access_token/有效 expires_in 时抛裸 `new Error(...)`（status/code 均 undefined），违背本模块 `tokenRequest`「错误必须带 status/code」约定，宿主无法分类。现统一附 `status:502, code:upstream_error`。探针：修复前 status undefined，修复后 502/upstream_error；invalid_grant 仍 401/sign_in_required 不回退。
+- **续期坏形状丢弃已轮换的一次性 refresh_token（🟠 自愈缺口）**：Clerk refresh_token 一次性轮换，`refreshOAuthToken` 缺 access_token 抛错时，响应里已轮换的新 refresh_token 被丢弃——旧 token 已消耗，下次续期 invalid_grant 永久掉登录。0.1.13 已为「access_token 存在但无 sub」分支做了 salvage，此「缺 access_token」变体却漏。现 `refreshOAuthToken` 坏形状错误携带 `rotatedRefresh`，`refreshAccount` 捕获后经 `salvageRotatedRefresh` 尽力写回磁盘血缘（保留原 access_token），官方客户端下次续期自愈。集成测试：坏形状 200 带 rotated_rt → 磁盘 refresh_token 写回 rotated_rt、access_token 保留；无新轮换（回退已消耗值）→ 不写回。
+- **跨模块集成复核（无新缺口）**：trackConversation 的 hasContent 已覆盖 reasoning_content/tool_calls（纯思考/纯工具调用也算真实对话）；oauth invalid_grant→401 终局码链路完整；quota usageWindow 坏 resetsAt/NaN/巨数防护齐全（负余额是合法透支显示，不改）；credential uidOf/rawCredentialOf 优先级与指纹稳定。
+- **测试/自检**：新增 round20 共 5 用例（refresh/exchange 坏形状定型/invalid_grant 不回退/refreshAccount 磁盘自愈写回/无轮换不写回）；`scripts/check.mjs` 纳入 round20。全量 **233/233 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.19 — 第十九轮自检：邀请统计 finite≥0 闸门 + 全模块复核
 
 - **邀请统计负数/Infinity 透传（🟡 形状缺口）**：`writeInviteCache` 用 `Number(x)||0` 放行负数（额度卡显示「已完成 -3 人」/负奖励积分），`Infinity` 经 `JSON.stringify` 变 null；`readInviteCache` 的 `number()` 同样接受负数。与本仓 `rewardOf`/签到 `creditsAwarded` 的 finite≥0 闸门口径不一致。现两侧统一用 `nonNeg`（finite 且 ≥0 否则归 0）。探针：修复前 `{inviterRewardCredits:-5, inviteeRewardCredits:Infinity, completedCount:-3}` 写回 `-5/null/-3`，修复后全 0；合法值 10/2 保留。
 - **全模块复核（无新缺口）**：本轮深读 request-rewrite/store/invite/context/checkin/usage-cache 与 index.mjs 工具及 auth 钩子、croli.mjs 的 watchSseIdle/fetchJson/fetchLiveModels/exchangeRelayKey/gatewayUrl。确认：请求改写保留显式 `include_usage:false`、剥前缀空串不写回；邀请输入解析拒非官方 host/token 形态；网关地址闸只放行 BASE origin+path；SSE 看门狗回拨重置/大帧续期/1MB cap sticky；usage-cache SWR 代数闸；签到对账保守差集。均无额外可落地缺口。

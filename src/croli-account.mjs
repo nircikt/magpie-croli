@@ -153,7 +153,15 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   // 新 token 无处落地（磁盘/宿主都留死旧 token），双端掉登录。缺身份直接不消耗 token。
   if (!expectedUid(auth)) throw fail("当前 Croli 账号缺少 userId，已阻止凭证回退；请重新一次性导入", 401, CODES.signInRequired)
 
-  const token = await refreshOAuthToken(refreshToken, { fetchImpl })
+  // 0.1.20：续期响应坏形状（缺 access_token）时一次性 refresh_token 已被消耗——与 0.1.13 无 sub
+  // 分支同款，尽力把轮换出的新 refresh_token 写回磁盘血缘，官方客户端下次续期即可自愈。
+  let token
+  try {
+    token = await refreshOAuthToken(refreshToken, { fetchImpl })
+  } catch (error) {
+    if (error?.rotatedRefresh) await salvageRotatedRefresh(auth, { refreshToken: error.rotatedRefresh }, { env, platform }).catch(() => false)
+    throw error
+  }
   const payload = (() => {
     try {
       const part = token.accessToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
