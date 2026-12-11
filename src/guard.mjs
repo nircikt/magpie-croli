@@ -5,7 +5,7 @@
 //
 // 状态按账号隔离：一个号被封不影响其他号；同一账号的网关/账户接口共享封禁与冷却。
 
-import { CODES, isBanned } from "./http.mjs"
+import { CODES, fail, isBanned } from "./http.mjs"
 import { fingerprint, rawCredentialOf } from "./credential.mjs"
 import { isNumericLike } from "./numeric.mjs"
 import { fileOf, readJson, writeJson } from "./store.mjs"
@@ -36,10 +36,6 @@ const DAILY_MAX = 500 // 单账号每自然日模型调用预算
 const BACKOFF_BASE_MS = 15_000
 export const BACKOFF_CAP_MS = 15 * 60_000
 const MAX_QUEUE_WAIT_MS = 5_000
-
-function fail(message, status, code) {
-  return Object.assign(new Error(String(message)), { status, code })
-}
 
 export function accountKeyOf(auth) {
   // 必须与 credential.mjs 的 rawCredentialOf 优先级一致（key 先于 access）。

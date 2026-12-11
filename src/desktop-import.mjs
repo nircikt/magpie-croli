@@ -16,7 +16,7 @@ import { join } from "node:path"
 // 写入交错后 rename 把撕裂内容落到 auth.json，且多数调用仍返回 true。每次调用唯一后缀。
 let tmpSeq = 0
 
-export function defaultCroliAuthFiles(env = process.env, platform = process.platform) {
+function defaultCroliAuthFiles(env = process.env, platform = process.platform) {
   if (env.CROLI_AUTH_FILE) return [env.CROLI_AUTH_FILE]
   const files = []
   if (env.APPDATA) files.push(join(env.APPDATA, "croli", "auth.json"))

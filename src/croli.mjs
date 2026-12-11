@@ -6,7 +6,7 @@
 
 import { deviceSignHeaders } from "./device-sign.mjs"
 import { rawCredentialOf } from "./credential.mjs"
-import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
+import { CODES, OFFICIAL_UA, errorResponse, errorText, fail, isBanned, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, jsonBodyTextOf, stripModelPrefix } from "./request-rewrite.mjs"
 import { creditAmount, isNumericLike, positiveBounded } from "./numeric.mjs"
 import { isModelUnserved } from "./status.mjs"
@@ -20,10 +20,6 @@ export { BASE }
 // 0.1.25：credits 基址单一来源 context.CREDITS_BASE——旧内联字面量在上游域名迁移时会与
 // OPS/邀请等端点分裂（余额仍打旧域名）。与 BASE/RELAY_SEARCH 同源派生。
 export const CREDITS_BALANCE = `${CREDITS_BASE}/v1/account/balance`
-
-function fail(message, status, code) {
-  return Object.assign(new Error(String(message)), { status, code })
-}
 
 function cleanSecret(value) {
   const secret = String(value ?? "").trim()

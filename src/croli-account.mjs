@@ -9,7 +9,7 @@
 import { refreshOAuthToken } from "./oauth.mjs"
 import { persistDesktopAuth, readDesktopAuth } from "./desktop-import.mjs"
 import { accountJwtOf, fingerprint, rawCredentialOf, uidOf } from "./credential.mjs"
-import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
+import { CODES, OFFICIAL_UA, errorText, fail, readBody } from "./http.mjs"
 import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
 import { exchangeRelayKey, vendorErrorOf } from "./croli.mjs"
 import { inviteFallbackOf, readInviteCache, writeInviteCache } from "./invite.mjs"
@@ -24,10 +24,6 @@ export const OPS_CHECKIN_URL = `${CREDITS_BASE}/v1/ops/checkin`
 export const OPS_EVENTS_URL = `${CREDITS_BASE}/v1/ops/events`
 export const INVITE_CODE_URL = `${CREDITS_BASE}/v1/invite/code`
 export const INVITE_LIST_URL = `${CREDITS_BASE}/v1/invite/list?limit=1`
-
-function fail(message, status, code, extra = {}) {
-  return Object.assign(new Error(String(message)), { status, code, ...extra })
-}
 
 function secret(value) {
   const text = String(value ?? "").trim()
@@ -257,7 +253,7 @@ export async function withAccountSessionRecovery(auth, operation, { renew, fetch
   }
 }
 
-export function findTask(home, key) {
+function findTask(home, key) {
   // 0.1.13：Array.isArray 归一（与 taskDone/rewardOf 同款）——非数组坏形状不抛裸 TypeError。
   const programs = Array.isArray(home?.programs) ? home.programs : []
   for (const program of programs) {

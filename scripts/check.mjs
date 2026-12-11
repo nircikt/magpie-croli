@@ -79,7 +79,11 @@ const unknownEntry = liveModelEntry({ id: "unknown-check" })
 ok(unknownEntry.capabilities.reasoning === false && Object.keys(unknownEntry.variants ?? {}).length === 0, "unknown live entry reasoning=false + empty variants (0.1.15)")
 
 console.log("invariants: real behavior tests")
-const testFiles = ["round6", "round7", "round8", "round9", "round10", "round11", "round12", "round13", "round14", "round15", "round16", "round17", "round18", "round19", "round20", "round21", "round22", "round23", "round24", "round25", "round26", "round27", "round28", "round29", "round30", "round31", "round32", "round33", "round34", "round35", "round36", "round37", "round38", "round39", "round40", "round41", "round42", "round43", "round44", "round45"].map((name) => `tests/${name}.test.mjs`)
+// 0.1.46：改为动态发现 tests/*.test.mjs 全量。此前是硬编码 40 个 round 名的清单，
+// 每轮都要手工追加（维护臃肿），且漏掉 14 个非 round 命名的测试文件（behavior/checkin/
+// compliance/device-sign/forward/guard-persist/guard/invite/mount/quota/round5/
+// stream-fold/stream-watchdog/usage-cache-fail）——「CHECK PASS」并不覆盖它们。
+const testFiles = readdirSync(join(root, "tests")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => `tests/${f}`)
 // 父进程不能预置 NODE_TEST_CONTEXT：那会让 node --test 跳过全部测试文件。
 // node --test 自身会给测试子进程设置该标记，guard/invite 的测试门控仍按真实测试语义生效。
 const testEnv = { ...process.env }
@@ -90,7 +94,7 @@ const testRun = spawnSync(process.execPath, ["--test", ...testFiles], {
   stdio: "inherit",
 })
 if (testRun.error) console.error(testRun.error)
-ok(testRun.status === 0, `round6-round45 真实行为回归（${testFiles.length} 文件）`)
+ok(testRun.status === 0, `全量真实行为回归（${testFiles.length} 文件，tests/*.test.mjs 动态发现）`)
 
 console.log("hygiene")
 const walk = (dir) =>

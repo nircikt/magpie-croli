@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.46
+- **臃肿收口（非 bug 修复）**：按体积/引用/重复三项实测扫全仓，收掉四项真实臃肿，行为零变化。
+- **① `fail` 三份重复 → 单一来源**：`croli.mjs` / `croli-account.mjs` / `guard.mjs` 各私藏一份同款 `function fail`（account 版多一个 `extra` 形参）。收敛到 `http.mjs` 导出超集签名 `fail(message, status, code, extra = {})`（对原三参调用完全等价），三处改为导入——四个模块本就都导入 `http.mjs`，**不新增依赖边**。
+- **② 删死代码**：`status.mjs` 的 `isDeviceError` + `DEVICE_PATTERNS` 全仓零引用（含测试）。设备签名判定实际由 `croli.mjs` 转发出口的内联正则承担，两者词表不同（内联认裸 `device`/`signature`，本模块认 `missing_signature`/`bad_signature`/`device_auth`），**合并会改变分类行为**，故只删死代码、不动既有判定。`status.mjs` 32 → 24 行。
+- **③ 收窄 8 个「仅内部自用却 export」的符号**：`oauth.generatePkce` / `randomState` / `decodeJwt` / `buildOAuthUrl`、`http.jsonResponse`、`croli-account.findTask`、`device-sign.CREDENTIAL_TARGET`、`desktop-import.defaultCroliAuthFiles`。逐个先验「无任何其它文件 import」才摘 `export`，内部调用不动。导出面 123 → 115。
+- **④ `check.mjs` 门禁盲区 + 维护臃肿**：原为硬编码 40 个 round 名清单（每轮手工追加），且**漏掉 14 个非 round 命名的测试文件**（behavior / checkin / compliance / device-sign / forward / guard-persist / guard / invite / mount / quota / round5 / stream-fold / stream-watchdog / usage-cache-fail）——「CHECK PASS」并不覆盖它们。改为 `readdirSync` 动态发现 `tests/*.test.mjs` 全量：**40 → 55 文件**，清单漂移问题一并消失。
+- 实测体积（收口前 → 后）：源码 21 文件 **3657 → 3644 行**；`git diff --stat` 10 文件 30 插入 / 39 删除。
+- **量过但判定为「不是臃肿/属取舍」的部分，未擅自改动**：注释占比 17.9%（614 注释 / 2822 代码）、源码内 160 处版本标记——属可追溯性投资；测试 54 文件 5248 行 vs 源码 3657 行（1.44:1）健康；装机 payload 中 tests 占 45.8%（268 KB）+ md 文档 15.7%（92 KB，其中 CHANGELOG 88 KB）= **61.5% 非运行时**，这是「装机副本内可跑回归」的 有意取舍（`package.json` 的 `files` 已排除 tests，但 github: 安装走整仓复制）；`index.mjs` 677 行仅 2 个顶层函数（逻辑内联在 hooks 里）属结构气味，拆分无功能收益且有回归风险。
+- 回归 round46（6 用例，锁「不许再胖回去」的结构不变量）：`fail` 只允许 `http.mjs` 定义 + 三处必须导入、收敛后三参/四参行为等价（含 `rotatedRefresh` extra 与 `String(message)` 归一）、死代码不得复活（只扫代码行，注释里的说明是文档）、8 个符号不得回到公共导出面且活导出不得误伤、入口导出面仍只有 `CroliPlusPlugin` 与 `_internal`、check 必须动态发现且 14 个曾漏文件在覆盖内。
+- 全量 **348/348**、CHECK PASS（**55 文件**动态发现）。
+
 ## 0.1.45
 - 修复**上游模型 id 被直接当目录对象键**导致的原型改写 / 方法覆盖（外部输入驱动，可达）。`fetchLiveModels` 只过滤空 id、`UNUSABLE`、重复 id，`__proto__` / `toString` / `hasOwnProperty` / `constructor` 这类 id 全部放行；`index.mjs` 目录合并用 `out[model.id] = { … }`：
   - `__proto__` 作键触发 `Object.prototype` 的 accessor → **不建自有属性而是改目录对象的原型**，该模型**静默丢失**；若它是唯一条目，`Object.keys(out).length === 0` → **整个上游真实目录被当空目录回落静态表**（用户看到内置兜底而非上游目录，且无任何报错）。

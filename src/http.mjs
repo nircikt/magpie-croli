@@ -24,7 +24,14 @@ export const CODES = Object.freeze({
 export const OFFICIAL_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
-export function jsonResponse(body, status = 200, headers = {}) {
+// 0.1.46：错误工厂单一来源。此前 croli.mjs / croli-account.mjs / guard.mjs 各自私藏一份
+// 同款 `function fail`（三份重复，其中 account 版多一个 extra 形参）。这里收敛为超集签名
+// （extra 默认 {}，对原来三参调用完全等价），三处改为导入，删掉重复定义。
+export function fail(message, status, code, extra = {}) {
+  return Object.assign(new Error(String(message)), { status, code, ...extra })
+}
+
+function jsonResponse(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", ...headers },

@@ -17,7 +17,7 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto"
 import { execFileSync } from "node:child_process"
 
-export const CREDENTIAL_TARGET = "secret:free-device-key.croli"
+const CREDENTIAL_TARGET = "secret:free-device-key.croli"
 
 const POWERSHELL_READ = String.raw`
 $ErrorActionPreference = "Stop"

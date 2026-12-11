@@ -29,17 +29,17 @@ function cleanRefreshToken(value, fallback) {
   return trimmed ? trimmed : fallback
 }
 
-export function generatePkce() {
+function generatePkce() {
   const verifier = base64url(randomBytes(48))
   const challenge = base64url(createHash("sha256").update(verifier).digest())
   return { verifier, challenge }
 }
 
-export function randomState() {
+function randomState() {
   return base64url(randomBytes(24))
 }
 
-export function decodeJwt(token) {
+function decodeJwt(token) {
   try {
     const part = String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
     const payload = JSON.parse(Buffer.from(part, "base64").toString("utf8"))
@@ -49,7 +49,7 @@ export function decodeJwt(token) {
   }
 }
 
-export function buildOAuthUrl({ redirectUri, challenge, state, clientId = CLERK_CLIENT_ID }) {
+function buildOAuthUrl({ redirectUri, challenge, state, clientId = CLERK_CLIENT_ID }) {
   const url = new URL(`${CLERK_ISSUER}/oauth/authorize`)
   url.searchParams.set("response_type", "code")
   url.searchParams.set("client_id", clientId)
