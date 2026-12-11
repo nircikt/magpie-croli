@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.43
+- 修复 `wantsStream` 判定——请求体的第三个消费点（前两个已在 0.1.41 转发、0.1.42 上报修好）。旧式 `JSON.parse(String(body ?? "{}"))` 对字节体给 `"123,34,…"` → 抛错被 `catch {}` 吞掉 → `wantsStream=false`，同时跳过两道闸：
+  ① 非流式 200 缺有效 `choices` 的 **502 形状闸**：空响应/慢错误信封被当成功放行，还 `noteGuardSuccess` 清退避 → 宿主无退避重打上游（假绿）。
+  ② `chat.completion` → `chat.completion.chunk` **折叠**：上游忽略 `stream` 回完整 JSON 时不转 SSE，AI SDK 读不到 `delta` → **空回复**（P1#3 坑对字节体复发）。
+- 0.1.41 后字节体统一重编码成 `Uint8Array`，故 `Buffer` 入参同样中招（不只 Uint8Array）。
+- 探针取证：上游回完整 completion 时，修复前 string → `sse折叠=true`，Uint8Array / Buffer → `false`（`application/json` 原样透传）；上游回 `{}` 时，修复前 string → `502`，Uint8Array → `200`。修复后三形状统一折叠出 `delta.content` + `[DONE]`，空响应统一 `502`。
+- 修复：`src/croli.mjs` 的 `wantsStream` 改用单一来源 `jsonBodyTextOf(body)` 解码，与转发/上报共用同一套形状归一；`ReadableStream` 等无法同步解析的体仍降级 `false`，不抛裸 TypeError。
+- 回归 round43（7 用例）：Uint8Array 折叠、Buffer/ArrayBuffer 折叠、字符串不回归、字节体空响应 502、字节体非流式不误折叠、字节体 200 额度信封仍 429、ReadableStream 降级不抛。全量 328/328、CHECK PASS（round6-round43，38 文件）。
+
 ## 0.1.42
 - 修复首聊上报取 model 的两处口径漂移（0.1.41 只修了转发路径，上报路径同病）：
   ① `JSON.parse(init.body)` 对 `Uint8Array` / `ArrayBuffer` 会被 `String()` 成 `"123,34,…"` 抛错吞掉 → `model=""` → `/ops/events` 记成 `"unknown"`，真实模型名丢失（`Buffer` 因 `toString` 是 utf8 侥幸可用，掩盖了缺口）。

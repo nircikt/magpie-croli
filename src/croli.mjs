@@ -7,7 +7,7 @@
 import { deviceSignHeaders } from "./device-sign.mjs"
 import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
-import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, stripModelPrefix } from "./request-rewrite.mjs"
+import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, jsonBodyTextOf, stripModelPrefix } from "./request-rewrite.mjs"
 import { isModelUnserved } from "./status.mjs"
 import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
@@ -636,7 +636,11 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       // 序列（choices[].delta），不能直接塞 chat.completion（choices[].message），
       // 否则 AI SDK 读 delta 为空 → 空回复（link-assistant/formal-ai#604 同款坑）。
       let wantsStream = false
-      try { wantsStream = JSON.parse(String(body ?? "{}"))?.stream === true } catch {}
+      // 0.1.43：与转发/上报同口径解码（jsonBodyTextOf 单一来源）。旧式 String(body) 对字节体
+      // 给 "123,34,…" → JSON.parse 抛错吞掉 → wantsStream=false，同时跳过两道闸：
+      // ① 非流式 200 缺 choices 的 502 形状闸（假绿 + noteGuardSuccess 清退避）；
+      // ② chat.completion → chunk 折叠（AI SDK 读不到 delta → 空回复，P1#3 坑复发）。
+      try { wantsStream = JSON.parse(jsonBodyTextOf(body) || "{}")?.stream === true } catch {}
       // 0.1.12 形状闸：要流式但上游非流式 body 缺有效 choices（{}/{_text}/漏判的错误信封）→ 502，
       // 不把空响应当正文放行（堵住慢错误信封假成功 / provider test 假绿）。
       if (wantsStream && (!data || typeof data !== "object" || !Array.isArray(data.choices))) {
