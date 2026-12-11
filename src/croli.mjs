@@ -375,8 +375,12 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, hostSignal = null } = {}) {
       const text = decoder.decode(chunk.value, { stream: true })
       // 0.1.11：data 行进行中且字节持续到达 → 续期空闲预算（单条大帧跨 chunk 不误杀；
       // keepalive 注释行 / 非 data 行不续期，维持 0.1.7 起的语义）。
-      if (dataInProgress && text.length > 0) lastDataAt = Date.now()
+      // 0.1.13：续期判定必须在 noteLines 之后——dataInProgress 由 noteLines 置位，
+      // 旧排序让 data 行的首个 chunk 永远用上一行的旧 flag（false）不续期，
+      // 接近 idleMs 才到达首 chunk 的健康流被误杀。wasData 兼顾上一行遗留的进行中状态。
+      const wasData = dataInProgress
       noteLines(text)
+      if ((wasData || dataInProgress) && text.length > 0) lastDataAt = Date.now()
     },
     cancel() {
       closed = true
@@ -403,9 +407,13 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   const request = input instanceof Request ? input : null
   const incoming = new Headers(init?.headers ?? request?.headers ?? {})
   const headers = { authorization: `Bearer ${key}`, "user-agent": OFFICIAL_UA }
+  // 0.1.13：hop-by-hop / 禁改头不得透传——undici 对 transfer-encoding/upgrade/keep-alive 等
+  // 直接抛 invalid header，旧名单缺项让本地头问题被误归 503 upstream_unavailable（宿主当上游故障 failover）。
+  const HOP_BY_HOP = ["transfer-encoding", "connection", "te", "trailer", "upgrade", "keep-alive", "proxy-authorization", "proxy-authenticate", "proxy-connection"]
   for (const [name, value] of incoming) {
     const lower = name.toLowerCase()
     if (["authorization", "x-api-key", "x-goog-api-key", "host", "content-length", "content-encoding", "user-agent"].includes(lower)) continue
+    if (HOP_BY_HOP.includes(lower) || lower.startsWith("proxy-")) continue
     if (lower.startsWith("x-croli-device-") || ["x-croli-timestamp", "x-croli-nonce", "x-croli-signature"].includes(lower)) continue
     headers[name] = value
   }
@@ -446,6 +454,12 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   const hostSignal = init?.signal ?? request?.signal ?? null
   const ctrl = new AbortController()
   const onHostAbort = () => ctrl.abort(hostSignal?.reason)
+  // 0.1.13：错误响应归一后上游 body 不再需要——abort 真实 fetch signal 才真断上游
+  // （tee 单分支 cancel 不停源；readBody 超时吞 {} 也不 cancel；不 abort 则返回后仍持续消费上游）。
+  const discardUpstream = () => { try { ctrl.abort(new DOMException("Croli 响应已归一，断开上游", "AbortError")) } catch {} }
+  // 0.1.13：透传原 Response 时保留宿主 abort→ctrl 链接到 body 终结（finally 不移除监听），
+  // 否则宿主取消透传 body 下载时上游不断开（fetch 取消语义丢失）。监听 once 且信号按请求生命周期有界。
+  let passthrough = false
   if (hostSignal) {
     if (hostSignal.aborted) ctrl.abort(hostSignal.reason)
     else hostSignal.addEventListener("abort", onHostAbort, { once: true })
@@ -477,6 +491,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       const data = await readBody(response.clone(), { signal: hostSignal })
       // A3：文案必须命中网关 creditWords（余额/credit/balance），否则 429 被指数重试放大成挂死。
       const retryAfter = response.headers.get("retry-after")
+      discardUpstream()
       return errorResponse(
         `Croli 上游限流：账号 credit/余额 配额或请求频率受限（rate_limited）。${errorText(data) || "请稍后重试"}`,
         429,
@@ -487,6 +502,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     if (response.status === 401) {
       const data = await readBody(response.clone(), { signal: hostSignal })
       const text = errorText(data)
+      discardUpstream()
       // 模型级 401（无权/未开通）只搁置该模型，不能杀整账号。
       if (isModelUnserved(text) || /premium|not[_ -]?allowed|no[_ -]?permission|无权|未开通/i.test(text)) {
         return errorResponse(`Croli 该模型无权限或未开通：${text}`, 403, CODES.invalidRequest)
@@ -498,6 +514,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       const text = errorText(data)
       if (response.status === 403 && /has been banned|user .*banned/i.test(text)) {
         markGuardBanned(auth)
+        discardUpstream()
         return errorResponse(
           "该 Croli 账号在网关侧被封禁（User has been banned），模型调用被拒绝；积分仍在账户里。请通过 Croli 官方条款页联系邮箱申诉；继续使用请改用官方客户端与合规账号。",
           403,
@@ -505,11 +522,14 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         )
       }
       if (response.status === 403 && /device|signature|access_denied|x-croli/i.test(text)) {
+        discardUpstream()
         return errorResponse(`Croli 设备签名校验未通过：${text}`, 403, CODES.invalidRequest)
       }
       if (isModelUnserved(text)) {
+        discardUpstream()
         return errorResponse(`Croli 网关无可用渠道：${text}`, 404, CODES.modelNotFound)
       }
+      passthrough = true
       return response
     }
     // A1：200 也可能是 JSON 错误信封（stream:true 请求尤甚）。非 SSE 必须解 body 归一，
@@ -525,15 +545,18 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         data = await readBody(response.clone(), { timeoutMs: bodyTimeoutMs + 1_000, signal: bodySignal })
       } catch (error) {
         if (hostSignal?.aborted) return errorResponse("请求已取消", 499, CODES.aborted)
-        try { response.body?.cancel?.() } catch {}
+        // 0.1.13：tee 单分支 cancel 不停源（clone 被 text() locked 时 cancel 挂起）——
+        // 必须 abort 真实 fetch signal 才销毁 socket、error 两个 tee 分支。
+        discardUpstream()
         return errorResponse(`Croli 网关响应体超时或读取失败：${error?.message ?? error}`, 504, CODES.upstreamTimeout)
       }
       if (hostSignal?.aborted) {
-        try { response.body?.cancel?.() } catch {}
+        discardUpstream()
         return errorResponse("请求已取消", 499, CODES.aborted)
       }
       const vendor = vendorErrorOf(data)
       if (vendor) {
+        discardUpstream()
         return errorResponse(`Croli 上游返回业务错误：${vendor.message}`, vendor.status, vendor.code)
       }
       // P1#3：调用方要流式，但上游忽略 stream 回了完整 JSON（合法 completion）。
@@ -545,7 +568,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       // 0.1.12 形状闸：要流式但上游非流式 body 缺有效 choices（{}/{_text}/漏判的错误信封）→ 502，
       // 不把空响应当正文放行（堵住慢错误信封假成功 / provider test 假绿）。
       if (wantsStream && (!data || typeof data !== "object" || !Array.isArray(data.choices))) {
-        try { response.body?.cancel?.() } catch {}
+        discardUpstream()
         return errorResponse(`Croli 上游回非流式响应但缺少有效 choices：${errorText(data) || "空响应"}`, 502, CODES.upstreamError)
       }
       if (wantsStream && data && typeof data === "object" && Array.isArray(data.choices)) {
@@ -579,6 +602,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         headers.delete("content-length")
         headers.delete("content-encoding")
         headers.set("content-type", "text/event-stream; charset=utf-8")
+        discardUpstream()
         return new Response(sse, { status: response.status, headers })
       }
     }
@@ -590,12 +614,18 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       headers.delete("content-encoding")
       return new Response(watchSseIdle(response.body, { idleMs, hostSignal }), { status: response.status, headers })
     }
+    passthrough = true
     return response
   } catch (error) {
     // 用户/宿主主动取消（signal.aborted）是 499，不是上游故障；
     // 否则网关会把取消当 504 去 failover/重试，制造无谓的上游压力。
     if (hostSignal?.aborted) {
       return errorResponse("请求已取消", 499, CODES.aborted)
+    }
+    // 0.1.13：本地头非法（undici invalid transfer-encoding/upgrade/keep-alive header）是请求问题，
+    // 归 400 invalid_request，不误归 503 让宿主当上游故障 failover/重试。
+    if (/invalid [a-z-]+ header/i.test(String(error?.message ?? ""))) {
+      return errorResponse(`Croli 请求头非法：${error?.message ?? error}`, 400, CODES.invalidRequest)
     }
     const timeout = error?.name === "TimeoutError" || error?.name === "AbortError" || ctrl.signal.aborted
     return errorResponse(
@@ -605,7 +635,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     )
   } finally {
     clearTimeout(headTimer)
-    hostSignal?.removeEventListener("abort", onHostAbort)
+    if (!passthrough) hostSignal?.removeEventListener("abort", onHostAbort)
     if (slotTaken) releaseChatSlot(auth)
   }
 }

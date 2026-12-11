@@ -7,7 +7,7 @@
 // 邀请 TTL 缓存。只做「减请求、明状态、止损」，不绕过任何上游判定、不伪造身份。
 
 import { refreshOAuthToken } from "./oauth.mjs"
-import { persistDesktopAuth } from "./desktop-import.mjs"
+import { persistDesktopAuth, readDesktopAuth } from "./desktop-import.mjs"
 import { accountJwtOf, fingerprint, rawCredentialOf, uidOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorText, readBody } from "./http.mjs"
 import { accountKeyOf, assertGuardAllowed, effectiveCooldownUntil, guardOf, guardState, localDayKey, noteGuardFailure, noteGuardSuccess, persistAccountGuard } from "./guard.mjs"
@@ -45,6 +45,22 @@ function assertUidMatch(auth, candidateSub, source) {
   if (!candidateSub || candidateSub !== expected) {
     throw fail(`${source}与当前 Croli 账号不一致，已阻止跨账号凭证合并`, 409, CODES.concurrencyConflict)
   }
+}
+
+// 0.1.13：续期响应 access_token 坏形状时的止损——旧 refresh_token 已被上游一次性消耗，
+// 若磁盘登录态正是刚消耗的那一代（refresh_token 血缘匹配），把轮换出的新 refresh_token 写回，
+// 保留磁盘原 access_token/expires_at（垃圾 access_token 绝不落盘），官方客户端下次续期即可自愈。
+async function salvageRotatedRefresh(auth, token, { env, platform }) {
+  const expected = expectedUid(auth)
+  const consumed = secret(auth?.refresh)
+  const rotated = secret(token?.refreshToken)
+  if (!expected || !consumed || !rotated || rotated === consumed) return false
+  const found = await readDesktopAuth({ env, platform }).catch(() => null)
+  if (!found || secret(found.document.refresh_token) !== consumed) return false
+  return persistDesktopAuth(
+    { accessToken: found.document.access_token, refreshToken: rotated, expiresAt: found.document.expires_at },
+    { env, platform, expectedUid: expected },
+  )
 }
 
 async function requestJson(url, { method = "GET", key = "", body, form, fetchImpl = fetch, timeoutMs = 30_000 } = {}) {
@@ -148,7 +164,15 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
       return {}
     }
   })()
-  assertUidMatch(auth, String(payload.sub ?? ""), "续期返回的会话")
+  const sub = String(payload.sub ?? "")
+  // 0.1.13：响应侧坏形状（非 JWT / 无 sub）不是跨账号合并——一次性 refresh_token 已被消耗，
+  // 误归 409 会让新 token 无处落地、宿主持已消耗旧 token 重试 invalid_grant 双端永久掉登录。
+  // 归 502 upstream_error，并在磁盘血缘匹配时尽力写回轮换后的 refresh_token（官方客户端可自愈）。
+  if (!sub) {
+    await salvageRotatedRefresh(auth, token, { env, platform }).catch(() => false)
+    throw fail("Clerk 续期响应 access_token 形状非法（非 JWT 或缺少 sub）；refresh_token 已消耗，请从本机客户端重新导入", 502, CODES.upstreamError)
+  }
+  assertUidMatch(auth, sub, "续期返回的会话")
 
   const expires = Date.now() + token.expiresIn * 1000
   // 先原子写回本机登录文件：refresh_token 已一次性轮换，不写回的话客户端与插件都会掉登录。
@@ -184,7 +208,24 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
 export async function fetchOpsHome(auth, { fetchImpl = fetch } = {}) {
   const jwt = accountJwt(auth)
   if (!jwt) throw fail("纯 API Key 没有账户任务凭证；请重新一次性导入", 401, CODES.signInRequired)
-  return accountRequest(auth, OPS_HOME_URL, { key: jwt, fetchImpl })
+  const data = await accountRequest(auth, OPS_HOME_URL, { key: jwt, fetchImpl })
+  // 0.1.13：形状闸——200 垃圾体（HTML 挑战页 {_text}/数组/programs 非数组）不得当「没有任务」假阴性，
+  // 也不得让 findTask 抛裸 TypeError（被 trackConversation catch{} 吞掉零诊断）。坏形状必抛有形状错误。
+  if (!data || typeof data !== "object" || Array.isArray(data) || data._text !== undefined) {
+    throw fail("Croli ops/home 响应形状非法（非 JSON 对象）", 502, CODES.upstreamError)
+  }
+  if (data.programs != null && !Array.isArray(data.programs)) {
+    throw fail("Croli ops/home 响应 programs 形状非法（须为数组或 null）", 502, CODES.upstreamError)
+  }
+  for (const program of Array.isArray(data.programs) ? data.programs : []) {
+    if (program != null && typeof program !== "object") {
+      throw fail("Croli ops/home 响应 program 形状非法", 502, CODES.upstreamError)
+    }
+    if (program?.tasks != null && !Array.isArray(program.tasks)) {
+      throw fail("Croli ops/home 响应 tasks 形状非法（须为数组或 null）", 502, CODES.upstreamError)
+    }
+  }
+  return data
 }
 
 /**
@@ -208,8 +249,11 @@ export async function withAccountSessionRecovery(auth, operation, { renew, fetch
 }
 
 export function findTask(home, key) {
-  for (const program of home?.programs ?? []) {
-    for (const task of program?.tasks ?? []) if (task?.key === key) return task
+  // 0.1.13：Array.isArray 归一（与 taskDone/rewardOf 同款）——非数组坏形状不抛裸 TypeError。
+  const programs = Array.isArray(home?.programs) ? home.programs : []
+  for (const program of programs) {
+    const tasks = Array.isArray(program?.tasks) ? program.tasks : []
+    for (const task of tasks) if (task?.key === key) return task
   }
   return null
 }
@@ -330,12 +374,16 @@ async function runDailyChain(auth, model, { fetchImpl }, g, today) {
 }
 
 /** 读当前账号的邀请码与邀请统计；结果写缓存，失败回退缓存；成功结果 10 分钟 TTL。 */
+const INVITE_FAIL_TTL_MS = 30_000
 export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
   // 0.1.8：uid 空时回退 uidOf（凭据指纹），不让所有无 uid 账号共享同一邀请缓存文件。
   const uid = uidOf(auth)
   const g = guardOf(auth)
   if (g.inviteRecord && g.inviteAt <= Date.now() && Date.now() - g.inviteAt < 10 * 60_000) return g.inviteRecord
   const cached = uid ? readInviteCache(uid) : null
+  // 0.1.13：失败负缓存——故障/限流期每次 usage 都重打上游（退避对 read 路径无效），
+  // 与「减请求、止损」护栏目的漂移。30s 内直接回退缓存/null，不再打已挣扎的上游。
+  if (g.inviteFailAt && Date.now() - g.inviteFailAt < INVITE_FAIL_TTL_MS) return cached ?? null
   try {
     const data = await accountRequest(auth, INVITE_CODE_URL, { key: accountJwt(auth), fetchImpl })
     const stats = await accountRequest(auth, INVITE_LIST_URL, { key: accountJwt(auth), fetchImpl }).catch(() => null)
@@ -351,8 +399,12 @@ export async function ensureInvite(auth, { fetchImpl = fetch } = {}) {
     const out = record || { code, url: `https://www.croli.net/invite/?code=${code}`, completedCount: 0 }
     g.inviteAt = Date.now()
     g.inviteRecord = out
+    g.inviteFailAt = 0
     return out
   } catch (error) {
+    // 0.1.13：会话类 401 不进负缓存——withAccountSessionRecovery 马上会带续期后的新凭据重试，
+    // 负缓存只拦上游故障/限流（5xx/429/网络/形状），否则自愈重试被自己刚记的失败时刻吞掉。
+    if (!isAccountSessionRejected(error)) g.inviteFailAt = Date.now()
     if (cached) return cached
     throw error
   }

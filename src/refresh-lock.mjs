@@ -49,7 +49,9 @@ export function createRefreshLock({ replayMs = 60_000, now = Date.now } = {}) {
           }
           return value
         } finally {
-          inflight.delete(k)
+          // 0.1.13：只删自己的在途——较新优先路径下更新一代可能已覆盖 inflight，
+          // 旧代 finally 无条件 delete 会把新代在途抹掉，后来者误判无在途而双消耗一次性 token。
+          if (inflight.get(k)?.promise === promise) inflight.delete(k)
         }
       })()
       inflight.set(k, { promise, minExpires: minExpires ?? null })

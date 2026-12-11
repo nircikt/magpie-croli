@@ -372,7 +372,8 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
           try {
             // 0.1.8：会话自愈后用续期后的 auth 读邀请，不拿旧 JWT 白报失败。
             const invite = await ensureInvite(recovered.auth ?? auth, { fetchImpl: hostFetch })
-            result.message = `${result.message} · 邀请链接：${invite.url}`
+            // 0.1.13：ensureInvite 失败负缓存期可能返回 null（无磁盘缓存时），不靠 TypeError 兜底。
+            result.message = invite?.url ? `${result.message} · 邀请链接：${invite.url}` : `${result.message} · 邀请链接暂不可用`
           } catch {
             result.message = `${result.message} · 邀请链接读取失败`
           }

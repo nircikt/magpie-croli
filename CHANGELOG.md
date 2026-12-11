@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.13 — 第十二轮自检：在途守卫删除、续期响应形状止损、ops/home 形状闸、邀请负缓存、SSE 首 chunk 续期、错误体真断上游
+
+- **refresh-lock 旧代 finally 抹掉新代在途（🔴）**：0.1.12 较新优先路径下，更新一代覆盖 inflight 后，旧代完成的 `finally` 无条件 `inflight.delete(k)` 把新代在途抹掉 → 后来者误判无在途而双消耗一次性 token。现只删自己的在途（`inflight.get(k)?.promise === promise` 守卫）。探针：修复前 callsC=1（C 双消耗 B 代），修复后 callsC=0（C 并入 B 单飞）。
+- **续期响应坏 access_token 误归 409 致双端永久掉登录（🔴）**：Clerk 续期 200 但 access_token 非 JWT/无 sub 时，`payload.sub=""` 触发 assertUidMatch 抛 409（跨账号合并语义），而一次性 refresh_token 已被消耗、新 token 无处落地，宿主持已消耗旧 token 重试 invalid_grant 永久死。现区分响应坏形状（502 upstream_error）与真跨账号（409）；坏形状时若磁盘血缘匹配（磁盘 refresh_token === 刚消耗值）尽力写回轮换后的 refresh_token（保留磁盘原 access_token，垃圾不落盘），官方客户端可自愈。
+- **Clerk token 端点错误无 status/code**：裸 Error 宿主无法分类（invalid_grant 被当普通故障反复重试）。现凭据死亡（invalid_grant/invalid_client 等）归 401 signInRequired，网络错误归 503/504，其余保留上游状态码。
+- **ops/home 无形状闸（🔴）**：200 垃圾体（HTML 挑战页 `{_text}`/数组/programs 或 tasks 非数组）让 findTask 抛裸 TypeError（被 trackConversation catch{} 吞掉零诊断），或假报「没有任务」→ 首聊链不置 chatDone 每次聊天重打上游。现 fetchOpsHome 形状闸（非对象/数组/`_text`/programs 非 null 非数组/tasks 非 null 非数组 → 502），findTask 用 Array.isArray 归一；保留 programs:null 合法无任务路径。
+- **ensureInvite 失败无负缓存**：故障/限流期每次 usage 都重打上游（退避对 read 路径无效），与「减请求、止损」护栏漂移。现 30s 失败负缓存（回退缓存/null）；会话类 401 不进负缓存（不吞续期后的自愈重试）；doCheckin 邀请 null 安全。
+- **SSE data 行首 chunk 不续期空闲预算（🔴）**：0.1.11 续期判定跑在 noteLines 之前，而 dataInProgress 由 noteLines 置位 → data 行首个 chunk 永远用上一行旧 flag（false）不续期，接近 idleMs 才到达首 chunk 的健康流被误杀。现续期判定移到 noteLines 之后并兼顾 wasData。探针：修复前 killed=true/gotTail=false，修复后健康流完整。
+- **错误响应归一后上游不断开（资源泄漏，🔴）**：429/401/403/非 SSE 200 的 body 超时或读完后，tee 单分支 cancel 不停源（clone 被 text() locked 时 cancel 挂起），返回后仍持续消费上游。现统一 `discardUpstream()` abort 真实 fetch signal（undici 销毁 socket、error 两个 tee 分支）；readBody 预挂 noop catch 防 race 先结算后 text() 拒绝无人接。探针：修复前 signalAborted=false/pulls 5→10，修复后 signalAborted=true/pulls 5→5。
+- **透传错误响应宿主取消断链**：finally 移除 onHostAbort 后，透传 body 下载中宿主 abort 上游不断开。现透传路径保留宿主 abort→ctrl 链接（监听 once 且按请求生命周期有界）。
+- **hop-by-hop/禁改头透传误归 503**：头过滤名单缺 transfer-encoding/connection/te/trailer/upgrade/keep-alive/proxy-*，undici 抛 invalid header 被误归 503 upstream_unavailable（宿主当上游故障 failover）。现补全过滤名单；本地头非法归 400 invalid_request。
+- **测试/自检**：新增 round13 共 11 用例（在途守卫删除、ops/home 五坏形状＋HTML＋良形对照、续期非 JWT/无 sub/跨账号/良形四态＋磁盘血缘、token 错误分类、邀请负缓存＋会话豁免、SSE 首 chunk、body 超时真断、401 断上游、透传取消链接、hop-by-hop＋400），总计 178/178 通过；`scripts/check.mjs` 回归扩到 round6-round13。装配/登录路 28 探针全过无新 bug。
+
 ## 0.1.12 — 第十一轮自检：inflight 较新优先、guard 时钟钳位、非 SSE body 兜底、refresh_token 定型、SWR 邀请自愈
 
 - **refresh-lock inflight 合并绕过较新优先（🔴）**：0.1.10 的 `minExpires` 闸只挡 done 回放，在途合并直接 `return running.promise` → 持更新凭据的调用方陪旧刷新失败（invalid_grant）或拿更旧值。现在途也记 `minExpires`：传入更新时等待旧刷新落地后复核，不满足即跑自己的 fn（单在途不变式保持，同代仍合并去重）。

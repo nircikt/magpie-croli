@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 
 import { CLERK_CLIENT_ID, CLERK_ISSUER } from "./context.mjs"
-import { OFFICIAL_UA } from "./http.mjs"
+import { CODES, OFFICIAL_UA } from "./http.mjs"
 
 function base64url(buffer) {
   return Buffer.from(buffer).toString("base64url")
@@ -56,15 +56,31 @@ export function buildOAuthUrl({ redirectUri, challenge, state, clientId = CLERK_
 }
 
 async function tokenRequest(form, { fetchImpl = fetch } = {}) {
-  const response = await fetchImpl(`${CLERK_ISSUER}/oauth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": OFFICIAL_UA },
-    body: new URLSearchParams(form).toString(),
-    signal: AbortSignal.timeout(30_000),
-  })
+  // 0.1.13：错误必须带 status/code——裸 Error 宿主无法分类（invalid_grant 被当普通故障反复重试，
+  // 网络错误与凭据死亡混为一谈）。凭据死亡（invalid_grant 等）归 401 signInRequired，网络归 503/504。
+  let response
+  try {
+    response = await fetchImpl(`${CLERK_ISSUER}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": OFFICIAL_UA },
+      body: new URLSearchParams(form).toString(),
+      signal: AbortSignal.timeout(30_000),
+    })
+  } catch (error) {
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"
+    throw Object.assign(
+      new Error(`Clerk OAuth token ${timeout ? "超时" : "网络错误"}：${error?.message ?? error}`),
+      { status: timeout ? 504 : 503, code: timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable },
+    )
+  }
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new Error(data?.error_description || data?.error || `Clerk OAuth token 返回 HTTP ${response.status}`)
+    const err = String(data?.error ?? "")
+    const dead = response.status === 401 || /invalid_grant|invalid_client|unauthorized_client|expired|revoked/i.test(err)
+    throw Object.assign(
+      new Error(data?.error_description || data?.error || `Clerk OAuth token 返回 HTTP ${response.status}`),
+      { status: dead ? 401 : response.status, code: dead ? CODES.signInRequired : CODES.upstreamError },
+    )
   }
   return data
 }

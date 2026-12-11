@@ -46,8 +46,12 @@ export async function readBody(response, { timeoutMs = 30_000, signal } = {}) {
   try {
     // 0.1.7：头到 body 挂死不得让 forwardRequest 永久 pending（headTimer 只罩首字节）；
     // 超时归一 {} 交下游形状校验抛有形状错误；宿主 abort 则抛 reason 走 499。
+    // 0.1.13：race 由超时/abort 先结算后，text() 承诺仍挂起——调用方随后 abort 上游 ctrl
+    // 会让它拒绝且无人接（unhandled rejection）。预挂 noop catch 兜底，不影响 race 语义。
+    const textPromise = response.text()
+    textPromise.catch(() => {})
     const text = await Promise.race([
-      response.text(),
+      textPromise,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error("readBody timeout")), timeoutMs)
         timer.unref?.()
