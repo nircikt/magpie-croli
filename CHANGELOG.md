@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.39
+- 修复 `auth.refresh` 续期结果形状与登录/导入不一致：登录与桌面导入都经 `makeAuthResult`（带 `uid` + `accountId` 显示名），而 `refreshAccount` 只回 `{key,refresh,expires,metadata}`，`refresh` 钩子原样返回。宿主用续期结果覆盖账号记录后，**账号显示名（手机号打码/邮箱/昵称）与 uid 一起丢失**，GUI 退回哈希名，按 uid 的额度/签到/目录缓存键与护栏键随之漂移。
+- 探针取证（mock Clerk token + relay 目录）：修复前续期结果字段 `key,refresh,expires,metadata`，`uid=undefined`、`accountId=undefined`；修复后 `key,refresh,expires,metadata,uid,accountId`，`uid="r39-user"`、`accountId="138****8000"`，网关 Key 正常轮换 `csk_old → csk_new`。
+- 修复：续期结果补齐 `uid`（result.uid → auth.uid → uidOf）与 `accountId`（`resolveAccountLabel(metadata)` → 既有 `auth.accountId` → 空串），metadata 按「旧 ⊕ 新」合并；`refreshLead` 仍走单一来源 `refreshLeadFor`，口径不变（实测 ≈ ttl/3）。
+- 回归 round39（4 用例）：保留 uid/显示名并轮换 Key、无显示名来源时沿用既有 accountId、两者皆无时给空串不写 undefined、refreshLead 不回归。全量 303/303、CHECK PASS（round6-round39，34 文件）。已推 main。
 ## 0.1.38
 - 修复 guard 持久化存档的裸 `Number()` 定型缺口（0.1.35/0.1.37「金额/计数统一严格定型」的最后一处遗漏）：`num(v)` 走 `numeric.isNumericLike`，布尔/数组/对象/null/空串一律归 0，有限数字与非空数字字符串照常放行。
 - 探针取证（预置损坏存档后 guardOf + takeChatSlot）：修复前 `dayCount:[500]` → 载入 500 → **当日全部模型调用本地 429「今日请求预算已用尽」**；`backoffMs:true` → 1ms（15s 退避形同虚设）；`[1]`/`{}`/`null` 同样被强转成 1/0。修复后这些坏形状全部归 0、`takeChatSlot` 正常；合法 `500`/`"500"`/`"15"`/`0` 不受影响，`-3` 仍归 0。

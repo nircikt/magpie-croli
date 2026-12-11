@@ -480,11 +480,24 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
       if (!auth?.refresh) return undefined
       try {
         const result = await renewFor(auth)
-        if (result && provider && Number.isFinite(Number(result.expires))) {
-          // 0.1.36：单一来源 refreshLeadFor——旧内联式缺 ttl<=0 守卫：续期耗时超过令牌 TTL 时
-          // (expires-now)/3 为负，Math.max(60_000, 负数) 落到 60s，宿主每 60s 反复续期，
-          // 每次消耗一枚一次性 refresh_token（token churn）。refreshLeadFor 对 ttl<=0 回 5min 兜底。
-          provider.refreshLead = refreshLeadFor(result)
+        if (result && typeof result === "object") {
+          // 0.1.39：续期结果必须与登录/导入（makeAuthResult）同形状——refreshAccount 只回
+          // {key,refresh,expires,metadata}，缺 uid 与 accountId。宿主用续期结果覆盖账号记录后，
+          // 账号显示名（手机号打码/邮箱/昵称）与 uid 一起丢失，GUI 退回哈希名、按 uid 的缓存/护栏键漂移。
+          const metadata = { ...(auth?.metadata ?? {}), ...(result.metadata ?? {}) }
+          const patched = {
+            ...result,
+            metadata,
+            uid: result.uid || auth?.uid || uidOf({ ...auth, metadata }) || "",
+            accountId: resolveAccountLabel(metadata) || auth?.accountId || "",
+          }
+          if (provider && Number.isFinite(Number(patched.expires))) {
+            // 0.1.36：单一来源 refreshLeadFor——旧内联式缺 ttl<=0 守卫：续期耗时超过令牌 TTL 时
+            // (expires-now)/3 为负，Math.max(60_000, 负数) 落到 60s，宿主每 60s 反复续期，
+            // 每次消耗一枚一次性 refresh_token（token churn）。refreshLeadFor 对 ttl<=0 回 5min 兜底。
+            provider.refreshLead = refreshLeadFor(patched)
+          }
+          return patched
         }
         return result
       } catch (error) {
