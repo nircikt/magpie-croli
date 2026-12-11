@@ -10,7 +10,7 @@ import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from
 import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, jsonBodyTextOf, stripModelPrefix } from "./request-rewrite.mjs"
 import { creditAmount, isNumericLike, positiveBounded } from "./numeric.mjs"
 import { isModelUnserved } from "./status.mjs"
-import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
+import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, isSafeModelId, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
 import { takeSseLines } from "./sse-lines.mjs"
 import { assertGuardAllowed, markGuardBanned, noteGuardFailure, noteGuardSuccess, releaseChatSlot, takeChatSlot } from "./guard.mjs"
@@ -176,10 +176,12 @@ export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity 
   })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
   // 0.1.15：上游重复 id 去重——重复条目会让宿主目录出现两份同名模型。
+  // 0.1.45：再加危险键闸（isSafeModelId）——__proto__/toString/hasOwnProperty/constructor
+  // 这类 id 会改目录对象原型或覆盖其方法（模型静默丢失 / 宿主 TypeError）。
   const seen = new Set()
   const rows = data.data.filter((row) => {
     const id = String(row?.id ?? "").trim()
-    if (!id || UNUSABLE.has(id) || seen.has(id)) return false
+    if (!id || !isSafeModelId(id) || UNUSABLE.has(id) || seen.has(id)) return false
     seen.add(id)
     return true
   })

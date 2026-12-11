@@ -630,7 +630,17 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
             return markFellBack(fallback)
           }
           const out = {}
-          for (const model of live) out[model.id] = { ...fallback[model.id], ...model }
+          for (const model of live) {
+            // 0.1.45：第二道兜底——用 defineProperty 写自有数据属性，即使将来漏过某个
+            // 危险键名也不会触发 Object.prototype 的 __proto__ accessor 改写目录原型。
+            // 入口闸是 context.isSafeModelId（fetchLiveModels 已丢弃危险 id）。
+            Object.defineProperty(out, model.id, {
+              value: { ...fallback[model.id], ...model },
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            })
+          }
           return Object.keys(out).length > 0 ? out : markFellBack(fallback)
         } catch (error) {
           if (error?.status === 401) {

@@ -40,6 +40,17 @@ export function isUsableModel(id) {
   return MODEL_SPECS.some((spec) => spec.id === id) && !UNUSABLE.has(id)
 }
 
+// 0.1.45：模型 id 是上游 /models 提供的外部输入，会被当成目录对象的键
+//（index.mjs `out[model.id] = …`）。`__proto__` 作键会触发 Object.prototype 的
+// accessor → 不建自有属性而是**改目录对象的原型**，该模型静默丢失；若它是唯一条目，
+// Object.keys(out).length===0 → 整个上游目录被当空目录回落静态表。
+// `toString`/`hasOwnProperty`/`constructor` 作键会覆盖对象方法 → 宿主字符串化或
+// 判存在时 TypeError。这里把「Object.prototype 上的任何键名」一律判为不安全 id，
+// 与 UNUSABLE 同款在入口丢弃（单一来源，静态表内置 id 天然安全）。
+export function isSafeModelId(id) {
+  return typeof id === "string" && id.trim() !== "" && !Object.prototype.hasOwnProperty.call(Object.prototype, id)
+}
+
 // 上游新增但静态表未收录的模型：保守透传，避免动态目录被内置表卡成白名单。
 // 窗口取内置表下界，能力按 text-only + toolcall 放行；不宣称 image/reasoning。
 export function liveModelEntry(row) {

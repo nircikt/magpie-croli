@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.45
+- 修复**上游模型 id 被直接当目录对象键**导致的原型改写 / 方法覆盖（外部输入驱动，可达）。`fetchLiveModels` 只过滤空 id、`UNUSABLE`、重复 id，`__proto__` / `toString` / `hasOwnProperty` / `constructor` 这类 id 全部放行；`index.mjs` 目录合并用 `out[model.id] = { … }`：
+  - `__proto__` 作键触发 `Object.prototype` 的 accessor → **不建自有属性而是改目录对象的原型**，该模型**静默丢失**；若它是唯一条目，`Object.keys(out).length === 0` → **整个上游真实目录被当空目录回落静态表**（用户看到内置兜底而非上游目录，且无任何报错）。
+  - `toString` / `hasOwnProperty` 作键**覆盖对象方法**（`typeof out.toString` 变 `object`）→ 宿主字符串化目录或 `out.hasOwnProperty(id)` 判存在时 **TypeError**。
+  - `constructor` 作键覆盖 `constructor`，按 constructor 判类型的库会误判。
+- 矩阵探针取证（每例独立 uid + key，避开 `catalogLock` 回放缓存污染），修复前 → 修复后：
+  - `["__proto__","gpt-6-luna"]`：live 放行两者、目录 keys 只有 `gpt-6-luna`、**原型被改=true** → live 只放行 `gpt-6-luna`、**原型被改=false**、正常模型不丢。
+  - `["toString","gpt-6-luna"]`：**`typeof out.toString="object"`** → `"function"`；`["hasOwnProperty",…]`：**`typeof out.hasOwnProperty="object"`** → `"function"`；`["constructor",…]`：危险键成为自有属性 → **不进目录**。
+  - 仅 `["__proto__"]`：目录被污染 + 静默回落 → **原型完好、`live=[]`、显式 `fellBack=true` 回落静态 8 个模型**（如实标注，不假称 live 成功）。
+- 修复两道（单一来源 + 兜底）：① `context.isSafeModelId(id)` —— 把「`Object.prototype` 上的任何键名」一律判不安全（`Object.prototype.hasOwnProperty.call(Object.prototype, id)`），`fetchLiveModels` 入口与 `UNUSABLE` 同款丢弃；② `index.mjs` 目录写入改 `Object.defineProperty(out, id, {value, enumerable:true, configurable:true, writable:true})`，即使将来漏过某个危险键名也不会触发 `__proto__` accessor 改写原型。目录仍是普通对象（宿主兼容不变）。
+- 回归 round45（6 用例）：`isSafeModelId` 矩阵（10 个危险键 + 空/非字符串 + 全部内置 id 放行）、入口丢弃危险 id 且去重/UNUSABLE 不回归、10 个危险 id 逐一验证原型与方法完好且正常模型不丢、只有危险 id 时如实 fellBack 回落静态表、正常 live 合并静态能力不回归（已知模型保 vision/窗口、未知模型取保守默认）、目录键是自有可枚举数据属性而非 accessor。
+- 全量 **342/342**、CHECK PASS（round6-round45，**40 文件**）。
+
 ## 0.1.44
 - 全面自检（把未逐行审过的模块一次读完：http / invite / refresh-lock / checkin / credential / account-name / oauth / guard / numeric / desktop-import / croli-account），查出**四处同类缺口一次全修**：`numeric.mjs` 单一来源闸门此前只覆盖 balance / checkin / invite / guard，仍有四处上游数值字段用裸 `Number()`，被 JS 隐式强转洗成合法读数。
 - **A `oauth.mjs` Clerk `expires_in`（最严重）**：`Number(data?.expires_in)` + `isFinite` 放行 `true → 1`，通过「0<x≤10年」闸 → **1 秒 TTL** → 宿主立刻判过期 → 续期风暴 → 一次性 `refresh_token` 连环消耗 → `invalid_grant` → **永久掉登录**；`[3600] → 3600` 同样被洗白。两条出口（`exchangeOAuthCode` / `refreshOAuthToken`）都改走新增 `positiveBounded`（`isNumericLike` 闸门 + 上限），坏形状统一 502 `upstream_error`，续期出口仍附 `rotatedRefresh` 供磁盘血缘自愈。
