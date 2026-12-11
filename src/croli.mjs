@@ -65,9 +65,11 @@ function deviceHeadersOrEmpty(input) {
 function classifyVendorError(message, fallback) {
   const text = String(message ?? "")
   // A3/J16：200 信封里的额度/欠费错误归一 429 + credit 文案，避免网关 failRate 指数重试且不换号。
-  // 0.1.15：裸 insufficient 会把 "insufficient permissions" 误归 429 额度（应落 502/403）；
-  // credit/balance/quota 加词边界防子串误命中；insufficient 仅接 quota/balance/credit/funds 才算额度。
-  if (/余额|欠费|充值|额度不足|额度已用尽|\bcredits?\b|\bbalance\b|\bquota\b|insufficient[ _-]?(quota|balance|credit|funds?)|rate.?limit|too many requests/i.test(text)) {
+  // 0.1.15：裸 insufficient 会把 "insufficient permissions" 误归 429 额度（应落 502/403）。
+  // 0.1.16：\b 词边界把下划线当 word 字符，quota_exceeded/credit_balance_exhausted 等漏判 502——
+  // 改用字母-only 环视（下划线/数字不算字母，仍拒 accreditation/unbalanced 子串）；
+  // 中文补 (额度|积分)(已)?(不足|耗尽|用尽|用完)（croli 用「积分」，旧表只有额度不足/已用尽）。
+  if (/余额|欠费|充值|(额度|积分)(已)?(不足|耗尽|用尽|用完)|(?<![A-Za-z])credits?(?![A-Za-z])|(?<![A-Za-z])balance(?![A-Za-z])|(?<![A-Za-z])quota(?![A-Za-z])|insufficient[ _-]?(quota|balance|credit|funds?)|rate.?limit|too many requests/i.test(text)) {
     return { status: 429, code: CODES.rateLimited, retryAfter: 60 }
   }
   if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
@@ -369,7 +371,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
       // 0.1.10：时钟回拨时 lastDataAt 落在未来，remaining 会被撑大到回拨量，
       // 半死流远超 idleMs 仍不断（实测回拨 10s → 看门狗 10s 不触发）。回拨即重置空闲预算。
       const now = Date.now()
-      // 0.1.15：时钟回拨同样重置总时长基准（与 lastDataAt 同款），回拨量不拉长 totalMs。
+      // 0.1.15：时钟回拨时重置总时长基准（与 lastDataAt 同款）——否则 now-startedAt 变负，总时长闸在时钟追平前永不触发。
       if (now < startedAt) startedAt = now
       if (totalMs > 0 && now - startedAt >= totalMs) return idleEnd(controller, false, true)
       if (now < lastDataAt) lastDataAt = now
