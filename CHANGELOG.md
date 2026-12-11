@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.44
+- 全面自检（把未逐行审过的模块一次读完：http / invite / refresh-lock / checkin / credential / account-name / oauth / guard / numeric / desktop-import / croli-account），查出**四处同类缺口一次全修**：`numeric.mjs` 单一来源闸门此前只覆盖 balance / checkin / invite / guard，仍有四处上游数值字段用裸 `Number()`，被 JS 隐式强转洗成合法读数。
+- **A `oauth.mjs` Clerk `expires_in`（最严重）**：`Number(data?.expires_in)` + `isFinite` 放行 `true → 1`，通过「0<x≤10年」闸 → **1 秒 TTL** → 宿主立刻判过期 → 续期风暴 → 一次性 `refresh_token` 连环消耗 → `invalid_grant` → **永久掉登录**；`[3600] → 3600` 同样被洗白。两条出口（`exchangeOAuthCode` / `refreshOAuthToken`）都改走新增 `positiveBounded`（`isNumericLike` 闸门 + 上限），坏形状统一 502 `upstream_error`，续期出口仍附 `rotatedRefresh` 供磁盘血缘自愈。
+- **B `croli.mjs` `fetchCredits` trial 三字段**：同一函数内 `balance` 已在 0.1.34 修，`trial.dailyLimitCredits / usedCredits / remainingCredits` 仍是裸 `Number()` → `true → 1`、`[2] → 2` 造出「今日免费额度 2/1」虚假读数。改为 `dailyLimit`/`used` 任一坏形状即整个 trial 视同不可用（丢这一个窗口、**余额窗口保留**），`remaining` 走 `creditAmount`。
+- **C `croli.mjs` `importDesktopKey` `expires_at` / `exp`**：`Number(document.expires_at) > 0` 把 `true → 1` 洗成 1 秒 → `*1000` = **1970-01-01T00:00:01Z** → 导入即过期；`[1765000000]` 洗成合法过去时刻。改走 `positiveBounded`（上限 8.64e12 秒），坏形状归 0 后**回落 JWT `exp`**，与巨数/垃圾同款止损，不毁整次导入。
+- **D `croli-account.mjs` `rewardOf` 里程碑选择器**：`credits` 已用 `creditAmount`，但**选择器**仍是 `Number(m?.index) === 0` → `null`/`[]`/`""`/`false` 全等于 0 → 选中错误档位。实测首档 `index:null, credits:9`、真实 `index:0` 档 `credits:3` 时上报 **9**。改为 `isNumericLike(m?.index) && Number(m.index) === 0`，只认数字 0 与字符串 "0"。
+- 新增 `numeric.positiveBounded(value, {max, fallback})`：与 `creditAmount`/`creditCount` 共用 `isNumericLike` 闸门，供「必须为正且有上限」的 TTL / epoch 字段复用，避免第五处再各写一份。
+- 矩阵探针取证（修复前 → 修复后）：A `expires_in:true` → `expiresIn=1` → **拒绝 502**；`[3600]` → 3600 → **拒绝 502**；`3600`/`"3600"` → 3600 不变。B 坏 trial → `{dailyLimit:1,used:2,remaining:3}` → **`trial:null`（balance 500 保留）**；合法 trial 逐字不变。C `expires_at:true` → `1000`（1970）→ **回落 JWT exp（未来时刻）**；合法 `1765000000` → `1765000000000` 不变。D 四种坏 index → `credit=9` → **`credit=3`**；`index:0`/`"0"` 仍取本档 9。
+- 回归 round44（8 用例，覆盖四面 + 各自不回归）：全量 **336/336**、CHECK PASS（round6-round44，**39 文件**）。
+
 ## 0.1.43
 - 修复 `wantsStream` 判定——请求体的第三个消费点（前两个已在 0.1.41 转发、0.1.42 上报修好）。旧式 `JSON.parse(String(body ?? "{}"))` 对字节体给 `"123,34,…"` → 抛错被 `catch {}` 吞掉 → `wantsStream=false`，同时跳过两道闸：
   ① 非流式 200 缺有效 `choices` 的 **502 形状闸**：空响应/慢错误信封被当成功放行，还 `noteGuardSuccess` 清退避 → 宿主无退避重打上游（假绿）。

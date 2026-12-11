@@ -35,3 +35,16 @@ export function creditAmount(value, { fallback = 0 } = {}) {
 export function creditCount(value, { fallback = 0 } = {}) {
   return Math.floor(creditAmount(value, { fallback }))
 }
+
+/**
+ * 正数且不超过 max 的数值（TTL / epoch 秒这类「必须为正」的上游字段）。
+ * 0.1.44：与 creditAmount 共用 isNumericLike 闸门——旧式裸 `Number(x)` + isFinite
+ * 把 true→1 洗成合法值：Clerk `expires_in:true` 变 1 秒 TTL（宿主立刻判过期 →
+ * 续期风暴 → 一次性 refresh_token 连环消耗 → 永久掉登录）；auth.json `expires_at:true`
+ * 变 1000ms（1970）→ 导入即过期。坏形状/非正/超上限一律归 fallback。
+ */
+export function positiveBounded(value, { max = Number.MAX_SAFE_INTEGER, fallback = 0 } = {}) {
+  if (!isNumericLike(value)) return fallback
+  const n = Number(value)
+  return n > 0 && n <= max ? n : fallback
+}

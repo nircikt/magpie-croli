@@ -8,6 +8,7 @@ import { deviceSignHeaders } from "./device-sign.mjs"
 import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, isBanned, readBody } from "./http.mjs"
 import { ensureStreamUsage, rewriteJsonBody, rewriteJsonBodyPreservingShape, isEmptyByteBody, jsonBodyTextOf, stripModelPrefix } from "./request-rewrite.mjs"
+import { creditAmount, isNumericLike, positiveBounded } from "./numeric.mjs"
 import { isModelUnserved } from "./status.mjs"
 import { BASE, CREDITS_BASE, MODEL_SPECS, RELAY_SEARCH, UNUSABLE, isUsableModel, liveModelEntry } from "./context.mjs"
 import { readDesktopAuth } from "./desktop-import.mjs"
@@ -239,7 +240,11 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
   // 0.1.10：无 sub 的 JWT 无法建立账号身份（uid/guard/续期全失守），导入即拒绝，不埋「首续期丢 token」雷。
   if (!payload.sub) throw fail("Croli 登录态缺少账号标识（JWT sub），请重新登录官方客户端后再导入", 401, CODES.sessionExpired)
   const exchanged = await exchangeRelayKey(document.access_token, { fetchImpl })
-  const rawExp = Number(document.expires_at) > 0 ? Number(document.expires_at) * 1000 : Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0
+  // 0.1.44：epoch 秒走 numeric 单一来源闸门——旧 `Number(document.expires_at) > 0` 把
+  // true→1 洗成 1 秒（*1000 = 1970-01-01T00:00:01Z）→ 导入即过期；[1765000000]→合法过去时刻。
+  // 坏形状归 0 走「无过期时间」兜底，与巨数/垃圾同款止损，不毁整次导入。
+  const expSec = positiveBounded(document.expires_at, { max: 8.64e12 }) || positiveBounded(payload.exp, { max: 8.64e12 })
+  const rawExp = expSec > 0 ? expSec * 1000 : 0
   // 0.1.8：巨数/垃圾 expires_at 会让 toISOString 抛 RangeError 毁掉整次导入；超 Date 上限归 0 走兜底。
   const expiresAt = Number.isFinite(rawExp) && rawExp > 0 && rawExp <= 8.64e15 ? rawExp : 0
   return {
@@ -278,13 +283,18 @@ export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now, ti
   }
   const balance = Number(rawBalance)
   const trial = data.trial && typeof data.trial === "object" ? data.trial : null
+  // 0.1.44：trial 三字段与 balance 同口径（0.1.34 只修了 balance，同函数内 trial 仍在裸 Number()）：
+  // true→1、[2]→2 会造出「今日免费额度 2/1」虚假读数。dailyLimit/used 任一坏形状 →
+  // 整个 trial 视同不可用（丢这一个窗口，余额窗口保留），remaining 走 creditAmount 闸门。
+  const trialUsable = trial?.active === true && isNumericLike(trial.dailyLimitCredits) && isNumericLike(trial.usedCredits)
+    && Number(trial.dailyLimitCredits) >= 0 && Number(trial.usedCredits) >= 0
   return {
     balance,
-    trial: trial?.active === true
+    trial: trialUsable
       ? {
           dailyLimit: Number(trial.dailyLimitCredits),
           used: Number(trial.usedCredits),
-          remaining: Number(trial.remainingCredits),
+          remaining: creditAmount(trial.remainingCredits),
           nextResetAt: trial.nextResetAt,
           endsAt: trial.endsAt,
         }

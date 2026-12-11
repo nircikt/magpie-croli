@@ -8,6 +8,12 @@ import { createServer } from "node:http"
 
 import { CLERK_CLIENT_ID, CLERK_ISSUER } from "./context.mjs"
 import { CODES, OFFICIAL_UA } from "./http.mjs"
+import { positiveBounded } from "./numeric.mjs"
+
+// 0.1.44：expires_in 走 numeric 单一来源闸门（0<x≤10年）。旧式 Number()+isFinite
+// 放行 true→1（1 秒 TTL → 续期风暴烧掉一次性 refresh_token）与 [3600]→3600。
+const TEN_YEARS_S = 315_360_000
+const expiresInOf = (data) => positiveBounded(data?.expires_in, { max: TEN_YEARS_S, fallback: 0 })
 
 function base64url(buffer) {
   return Buffer.from(buffer).toString("base64url")
@@ -95,8 +101,8 @@ export async function exchangeOAuthCode({ code, redirectUri, verifier, clientId 
   }, { fetchImpl })
   const accessToken = String(data?.access_token ?? "")
   const refreshToken = cleanRefreshToken(data?.refresh_token, "")
-  const expiresIn = Number(data?.expires_in)
-  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
+  const expiresIn = expiresInOf(data)
+  if (!accessToken || expiresIn <= 0) {
     // 0.1.20：坏形状 200 也带 status/code（与本模块 tokenRequest「错误必须带 status/code」约定一致）。
     throw Object.assign(new Error("Clerk OAuth 响应缺少 access_token 或有效 expires_in（0<x≤10年）"), { status: 502, code: CODES.upstreamError })
   }
@@ -110,8 +116,8 @@ export async function refreshOAuthToken(refreshToken, { fetchImpl = fetch } = {}
     refresh_token: refreshToken,
   }, { fetchImpl })
   const accessToken = String(data?.access_token ?? "")
-  const expiresIn = Number(data?.expires_in)
-  if (!accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 315_360_000) {
+  const expiresIn = expiresInOf(data)
+  if (!accessToken || expiresIn <= 0) {
     // 0.1.20：坏形状 200 带 status/code，并附上已轮换的 refresh_token——一次性 token 已被上游消耗，
     // 调用方（refreshAccount）据此尽力写回磁盘血缘自愈（与 0.1.13 无 sub 分支同款止损）。
     throw Object.assign(new Error("Clerk 续期响应缺少 access_token 或有效 expires_in（0<x≤10年）"), {

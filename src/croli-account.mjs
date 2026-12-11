@@ -278,7 +278,11 @@ function rewardOf(task) {
   const milestones = Array.isArray(task?.milestones) ? task.milestones : []
   // 0.1.10：与 checkinToday 的 creditsAwarded 闸门同口径——坏形状/负数归 0。
   // 0.1.35：改用 numeric.creditAmount——旧 Number() 把 true→1、[5]→5 强转成合法奖励。
-  return creditAmount(milestones.find((m) => Number(m?.index) === 0)?.credits ?? 0)
+  // 0.1.44：选择器与 credits 同口径走 numeric 闸门——旧 `Number(m?.index) === 0` 把
+  // null/[]/""/false 全洗成 0，选中错误档位（实测首档 index:null credits 9 被当成
+  // index 0 的奖励上报，真实 index 0 档只有 3）。只认数字 0 与数字字符串 "0"。
+  const zero = milestones.find((m) => isNumericLike(m?.index) && Number(m.index) === 0)
+  return creditAmount(zero?.credits ?? 0)
 }
 
 /** 每日签到：先看任务状态，未签才 POST；返回 { outcome, credit, streak, message }。 */
