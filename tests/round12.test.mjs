@@ -142,14 +142,15 @@ test("0.1.12：guard 正常 lastSeenAt 跨日立即重置（对照）", async ()
 })
 
 // -- http R11-H1：非 SSE 200 body 超时兜底 + 形状闸 --
-const chatAuth = { key: "csk_r12chat", uid: "r12chat", metadata: { userId: "r12chat" } }
+// 0.1.15：形状闸 502 现在记 guard 失败（正确），共享 uid 会冷却串扰——每测试独立 uid。
+const mkChatAuth = (tag) => ({ key: `csk_r12_${tag}`, uid: `r12_${tag}`, metadata: { userId: `r12_${tag}` } })
 const chatBody = JSON.stringify({ model: "m", stream: true, messages: [] })
 const chatUrl = "https://ds.croli.net/v1/chat/completions"
 
 test("0.1.12：非 SSE 200 body 挂死 → 504，不放行半死 body 挂死宿主", async () => {
   const stream = new ReadableStream({ start(c) { c.enqueue(enc.encode('{"partial":')) } }) // 永不 close
   const fetchImpl = async () => new Response(stream, { status: 200, headers: { "content-type": "application/json" } })
-  const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, chatAuth, { fetchImpl, deviceIdentity: null, bodyTimeoutMs: 300 })
+  const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, mkChatAuth("hang"), { fetchImpl, deviceIdentity: null, bodyTimeoutMs: 300 })
   assert.equal(res.status, 504)
   const j = await res.json()
   assert.equal(j.error.code, CODES.upstreamTimeout)
@@ -158,7 +159,7 @@ test("0.1.12：非 SSE 200 body 挂死 → 504，不放行半死 body 挂死宿�
 test("0.1.12：要流式但上游回空 body/非 JSON → 502 形状闸，不当正文放行", async () => {
   for (const raw of ["", "not json"]) {
     const fetchImpl = async () => new Response(raw, { status: 200, headers: { "content-type": "application/json" } })
-    const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, chatAuth, { fetchImpl, deviceIdentity: null })
+    const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, mkChatAuth(`shape_${raw === "" ? "empty" : "text"}`), { fetchImpl, deviceIdentity: null })
     assert.equal(res.status, 502, `raw=${JSON.stringify(raw)}`)
     const j = await res.json()
     assert.equal(j.error.code, CODES.upstreamError)
@@ -168,7 +169,7 @@ test("0.1.12：要流式但上游回空 body/非 JSON → 502 形状闸，不当
 test("0.1.12：健康 completion JSON + stream:true 仍折叠成 SSE（对照）", async () => {
   const completion = { id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "hi" }, finish_reason: "stop" }] }
   const fetchImpl = async () => json(completion)
-  const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, chatAuth, { fetchImpl, deviceIdentity: null })
+  const res = await forwardRequest(chatUrl, { method: "POST", body: chatBody }, mkChatAuth("ok"), { fetchImpl, deviceIdentity: null })
   assert.equal(res.status, 200)
   assert.match(String(res.headers.get("content-type")), /text\/event-stream/)
   const text = await res.text()

@@ -65,7 +65,9 @@ function deviceHeadersOrEmpty(input) {
 function classifyVendorError(message, fallback) {
   const text = String(message ?? "")
   // A3/J16：200 信封里的额度/欠费错误归一 429 + credit 文案，避免网关 failRate 指数重试且不换号。
-  if (/余额|欠费|充值|额度不足|额度已用尽|credit|balance|quota|insufficient|rate.?limit|too many requests/i.test(text)) {
+  // 0.1.15：裸 insufficient 会把 "insufficient permissions" 误归 429 额度（应落 502/403）；
+  // credit/balance/quota 加词边界防子串误命中；insufficient 仅接 quota/balance/credit/funds 才算额度。
+  if (/余额|欠费|充值|额度不足|额度已用尽|\bcredits?\b|\bbalance\b|\bquota\b|insufficient[ _-]?(quota|balance|credit|funds?)|rate.?limit|too many requests/i.test(text)) {
     return { status: 429, code: CODES.rateLimited, retryAfter: 60 }
   }
   if (/unauthenticated|session.?expired|invalid[_ -]?api[_ -]?key|invalid[_ -]?token|登录态|登录已失效|未登录|请重新登录|token.*(invalid|expired)/i.test(text)) {
@@ -160,9 +162,13 @@ export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity 
     extraHeaders: deviceHeadersOrEmpty({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
   })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
+  // 0.1.15：上游重复 id 去重——重复条目会让宿主目录出现两份同名模型。
+  const seen = new Set()
   const rows = data.data.filter((row) => {
     const id = String(row?.id ?? "").trim()
-    return id && !UNUSABLE.has(id)
+    if (!id || UNUSABLE.has(id) || seen.has(id)) return false
+    seen.add(id)
+    return true
   })
   return rows.map(liveModelEntry)
 }
@@ -183,7 +189,9 @@ export async function exchangeRelayKey(jwt, { fetchImpl = fetch } = {}) {
       const usable = MODEL_SPECS.filter((spec) => isUsableModel(spec.id) && models.includes(spec.id)).length
       return { resource, key, endpoint, usable, modelCount: models.length }
     })
-    .filter((item) => item.key && item.endpoint === BASE && item.usable > 0)
+    // 0.1.15：白名单漂移——只含未知新模型的资源同样可登录（目录保守透传）；
+    // 已知模型数只作排序优先级，不再作硬门槛（否则上游整体换代时登录直接 404）。
+    .filter((item) => item.key && item.endpoint === BASE)
     .sort((a, b) => b.usable - a.usable || b.modelCount - a.modelCount)
   if (!candidates.length) {
     const endpoints = [...new Set(resources.map((r) => String(r?.url ?? r?.endpoint ?? "").replace(/\/+$/, "")).filter(Boolean))]
@@ -291,7 +299,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
-  const startedAt = Date.now()
+  let startedAt = Date.now()
   let lastDataAt = startedAt
   let pending = ""
   // 0.1.11：当前未完整行是否为 data 行（含被 1MB cap 丢弃缓冲的超大 data 行）。
@@ -328,7 +336,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
     // 0.1.11：cap 丢弃缓冲但保留 dataInProgress 标志（sticky 到该行换行完成），超大 data 行不误杀。
     if (pending.length > 1_048_576) pending = ""
   }
-  const idleEnd = (controller, readError = false) => {
+  const idleEnd = (controller, readError = false, totalCap = false) => {
     if (closed) return
     closed = true
     detach()
@@ -339,6 +347,8 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
     // H3：read 拒绝（网络错误）与真空闲的文案区分，别误导排障。
     const message = readError
       ? "Croli 上游流读取中断（网络错误或连接被重置），已断开连接"
+      : totalCap
+      ? `Croli 上游流总时长上限（${Math.round(totalMs / 1000)}s）已到，已断开连接`
       : `Croli 上游流空闲超时（${Math.round(idleMs / 1000)}s 无 data 帧），已断开连接`
     try {
       controller.enqueue(encoder.encode(`data: ${JSON.stringify({
@@ -359,10 +369,12 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
       // 0.1.10：时钟回拨时 lastDataAt 落在未来，remaining 会被撑大到回拨量，
       // 半死流远超 idleMs 仍不断（实测回拨 10s → 看门狗 10s 不触发）。回拨即重置空闲预算。
       const now = Date.now()
-      if (totalMs > 0 && now - startedAt >= totalMs) return idleEnd(controller)
+      // 0.1.15：时钟回拨同样重置总时长基准（与 lastDataAt 同款），回拨量不拉长 totalMs。
+      if (now < startedAt) startedAt = now
+      if (totalMs > 0 && now - startedAt >= totalMs) return idleEnd(controller, false, true)
       if (now < lastDataAt) lastDataAt = now
       const remaining = Math.min(idleMs - (now - lastDataAt), totalMs > 0 ? totalMs - (now - startedAt) : Infinity)
-      if (remaining <= 0) return idleEnd(controller)
+      if (remaining <= 0) return idleEnd(controller, false, totalMs > 0 && now - startedAt >= totalMs)
       let timer
       let chunk
       try {
@@ -375,7 +387,7 @@ function watchSseIdle(body, { idleMs = SSE_IDLE_MS, totalMs = SSE_TOTAL_MS, host
         ])
       } catch (err) {
         // 0.1.9：timer 触发的真空闲 → 空闲超时文案；真实 read 拒绝 → 网络中断文案。
-        return idleEnd(controller, err !== SSE_IDLE_SENTINEL)
+        return idleEnd(controller, err !== SSE_IDLE_SENTINEL, totalMs > 0 && Date.now() - startedAt >= totalMs)
       } finally {
         clearTimeout(timer)
       }
@@ -500,8 +512,10 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       redirect: "error",
     })
     clearTimeout(headTimer)
+    // 0.1.15：SSE（流已建立）才即时记成功；非 SSE 200 推迟到业务信封校验通过后——
+    // 否则 200 额度信封先 noteGuardSuccess 清退避再记失败，连续失败退避永不翻倍（恒 15s）。
     if (response.status === 429 || response.status >= 500 || response.status === 402) noteGuardFailure(auth, { status: response.status === 402 ? 429 : response.status })
-    else if (response.ok) noteGuardSuccess(auth)
+    else if (response.ok && String(response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream")) noteGuardSuccess(auth)
     if (response.status === 429) {
       const data = await readBody(response.clone(), { signal: hostSignal })
       // A3：文案必须命中网关 creditWords（余额/credit/balance），否则 429 被指数重试放大成挂死。
@@ -511,12 +525,13 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
         `Croli 上游限流：账号 credit/余额 配额或请求频率受限（rate_limited）。${errorText(data) || "请稍后重试"}`,
         429,
         CODES.rateLimited,
-        retryAfter ? { retryAfter } : {},      )
+        retryAfter ? { retryAfter } : {},
+      )
     }
     if (response.status === 402) {
       const data = await readBody(response.clone(), { signal: hostSignal })
       discardUpstream()
-      noteGuardFailure(auth, { status: 429 })
+      // 0.1.15：402 的失败已在响应头阶段按 429 记过一次，这里不再双记账（单次 402 曾把退避直接推到 30s）。
       return errorResponse(
         `Croli 账号余额不足（credit balance 欠费）：${errorText(data) || "请充值后重试"}`,
         429,
@@ -601,8 +616,11 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       // 不把空响应当正文放行（堵住慢错误信封假成功 / provider test 假绿）。
       if (wantsStream && (!data || typeof data !== "object" || !Array.isArray(data.choices))) {
         discardUpstream()
+        if (!hostSignal?.aborted) noteGuardFailure(auth, { status: 502 })
         return errorResponse(`Croli 上游回非流式响应但缺少有效 choices：${errorText(data) || "空响应"}`, 502, CODES.upstreamError)
       }
+      // 0.1.15：非 SSE 200 通过业务信封与形状闸后才算真成功，此时才清退避。
+      if (!hostSignal?.aborted) noteGuardSuccess(auth)
       if (wantsStream && data && typeof data === "object" && Array.isArray(data.choices)) {
         // 0.1.10：按 choice.index 写帧（n>1 不再合并/覆盖 finish_reason）；保留 reasoning_content。
         const chunk = (delta, finishReason = null, index = 0) => `data: ${JSON.stringify({

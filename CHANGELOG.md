@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.14 — 第十三轮自检：目录/刷新/错误契约对齐 + 邀请与缓存并行化
+## 0.1.15 — 第十五轮自检：护栏记账/错误分类/目录白名单漂移修复
+
+- **402 欠费双记失败（🔴）**：响应头阶段已按 429 记一次 `noteGuardFailure`，402 分支内又记一次，单次 402 把退避直接推到 30s（应 15s）。现删除分支内重复记账。探针：修复前 backoffMs=30000，修复后 15000。
+- **200 业务信封先清退避再记失败（🟠）**：`response.ok` 即 `noteGuardSuccess` 清零退避，随后 200 额度信封记失败永远从 15s 起，连续失败退避永不翻倍。现非 SSE 200 推迟到业务信封与形状闸通过后才记成功；SSE（流已建立）仍即时记成功；形状闸 502 也记失败。探针：修复前 15000→15000，修复后 15000→30000。
+- **`insufficient permissions` 误归 429 额度（🟠）**：`classifyVendorError` 裸 `insufficient` 把权限错误当额度限流，触发网关换号/重试而非搁置。现 `credit/balance/quota` 加词边界，`insufficient` 仅接 quota/balance/credit/funds 才算额度；权限错误落 502。`insufficient_quota`/`credit balance`/`余额不足`/`rate_limit` 仍 429。
+- **relay 登录白名单漂移（🟠）**：`exchangeRelayKey` 要求资源含至少一个内置已知模型（`usable>0`），上游整体换代只给未知新模型时登录直接 404。现只🟡 `key + endpoint===BASE` 即可登录，已知模型数仅作排序优先级（与 0.1.14 目录保守透传同口径）。探针：修复前抛 404，修复后返回 key。
+- **空目录被当成功回放 10min（🟠，O7）**：`fetchLiveModels` 返回空数组时 `catalogLock` 仍按成功回放 10min，上游恢复后用户仍拿静态兜底。现空目录清锁回放 + 写 30s 失败负缓存。探针：修复前 31s 时 hits=1 仍 fellBack，修复后 hits=2 取回恢复模型。
+- **未知模型保守条目 variants 与 reasoning 矛盾（🟡）**：`liveModelEntry` 未知条目 `reasoning:false` 却带 `variants:{low,medium,high}`，诱导宿主发 `reasoning_effort` 被上游 400。现未知条目 `variants:{}`。
+- **live 目录重复 id 不去重（🟡）**：上游重复 id 让宿主目录出现两份同名模型。现按 id 去重。
+- **SSE 总时长到期误报空闲超时（🟡）**：总时长逼近时 race 定时器先触发，被当空闲超时文案。现 catch 与 remaining≤0 分支按 `now-startedAt>=totalMs` 判定总时长上限，文案区分「总时长上限」与「空闲超时」；时钟回拨同样重置总时长基准。
+- **guard 冷却文案叠字（🟡）**：「退避冷却中中」→「退避冷却中」。
+- **errorText 巨大 error 对象未截断（🟡）**：`error` 为超大对象时 `JSON.stringify` 全文拼接。现对象序列化截断到 300，最终输出 ≤400。
+- **测试/自检**：新增 round15 共 12 用例；round12 三个共享 uid 测试改独立 uid（形状闸 502 现记 guard 失败，避免冷却串扰）；`scripts/check.mjs` 增 round15 回归与未知条目 variants 断言；`_internal` 暴露 `catalogFailAt`/`catalogLock` 供机制级断言。全量 **214/214 通过**，`CHECK PASS`，全仓无 U+FFFD。## 0.1.14 — 第十三轮自检：目录/刷新/错误契约对齐 + 邀请与缓存并行化
 
 - **静态兜底目录未标 `magpie.fellBack`（🟠）**：4 条失败兜底路径交回静态表时没有 `Symbol.for("magpie.fellBack")` 标记，宿主可能把兜底表当权威目录长期缓存。现所有兜底路径均挂不可枚举 `fellBack`；401 目录失败写 30s 负缓存并抛 `signIn:"expired"`。
 - **动态目录把未知新模型丢掉（🟠）**：`fetchLiveModels` 只映射内置表已知 id，上游新增模型从目录消失。现已知模型用内置规格，未知模型生成保守条目（1M/128k、text-only、tool_call+toolcall、无 reasoning/attachment），同时过滤 unusable 与空 id。

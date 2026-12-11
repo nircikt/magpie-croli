@@ -178,7 +178,7 @@ export function assertGuardAllowed(auth, { kind = "write" } = {}) {
   if (kind === "write" && Date.now() < cdUntil) {
     throw fail(
       // 0.1.14：文案带 credit/余额（网关 creditWords）——本地 429 也走换号/冷却而非指数重试放大。
-      `Croli 账号退避冷却中中（credit/余额 请求频率保护，至 ${new Date(cdUntil).toLocaleTimeString()}），本次请求未发出`,
+      `Croli 账号退避冷却中（credit/余额 请求频率保护，至 ${new Date(cdUntil).toLocaleTimeString()}），本次请求未发出`,
       429,
       CODES.rateLimited,
     )

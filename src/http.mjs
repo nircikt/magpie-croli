@@ -103,7 +103,7 @@ export function errorText(body) {
         continue
       }
     }
-    parts.push(typeof v === "object" ? JSON.stringify(v) : String(v))
+    parts.push(typeof v === "object" ? JSON.stringify(v).slice(0, 300) : String(v))
   }
   if (!parts.length && body._text) {
     // 0.1.14：先截断再正则——6MB HTML 错误页曾让全文正则阻塞事件循环 117ms。

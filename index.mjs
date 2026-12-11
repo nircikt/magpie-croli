@@ -590,6 +590,13 @@ export const CroliPlusPlugin = async (input = {}, options = {}) => {
         try {
           const live = await catalogLock.run(ck, () => fetchLiveModels(auth, { fetchImpl: hostFetch }))
           catalogFailAt.delete(ck)
+          // 0.1.15（O7）：空目录不当成功回放 10min——清锁回放 + 30s 失败负缓存，
+          // 否则上游恢复后用户仍拿 10min 静态兜底（实测 31s 时 hits=1 仍 fellBack）。
+          if (!live.length) {
+            catalogLock.clear(ck)
+            catalogFailAt.set(ck, Date.now())
+            return markFellBack(fallback)
+          }
           const out = {}
           for (const model of live) out[model.id] = { ...fallback[model.id], ...model }
           return Object.keys(out).length > 0 ? out : markFellBack(fallback)
@@ -622,4 +629,6 @@ export const _internal = {
   uidOf,
   usageWindow,
   usage,
+  catalogFailAt,
+  catalogLock,
 }

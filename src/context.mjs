@@ -56,7 +56,8 @@ export function liveModelEntry(row) {
       input: { text: true, image: false, audio: false, video: false, pdf: false },
       output: { text: true, image: false, audio: false, video: false, pdf: false },
     },
-    variants: { low: {}, medium: {}, high: {} },
+    // 0.1.15：reasoning:false 不宣称思考档——variants 配 reasoning false 会诱导宿主发 reasoning_effort 被上游 400。
+    variants: {},
   }
 }
 

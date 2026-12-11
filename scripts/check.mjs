@@ -60,7 +60,7 @@ await plugin.config(cfg)
 ok(Object.keys(cfg.provider?.croli?.models ?? {}).length > 0, "未登录也给静态模型")
 
 console.log("contract")
-const { staticModels } = await import(pathToFileURL(join(root, "src/context.mjs")).href)
+const { staticModels, liveModelEntry } = await import(pathToFileURL(join(root, "src/context.mjs")).href)
 const models = staticModels()
 ok(Object.keys(models).length > 0, "静态表非空")
 for (const [id, m] of Object.entries(models)) {
@@ -75,9 +75,11 @@ for (const [id, m] of Object.entries(models)) {
 }
 const { rawCredentialOf } = await import(pathToFileURL(join(root, "src/credential.mjs")).href)
 ok(rawCredentialOf({ key: "csk_new", access: "csk_old" }) === "csk_new", "凭据读取 key 优先")
+const unknownEntry = liveModelEntry({ id: "unknown-check" })
+ok(unknownEntry.capabilities.reasoning === false && Object.keys(unknownEntry.variants ?? {}).length === 0, "unknown live entry reasoning=false + empty variants (0.1.15)")
 
 console.log("invariants: real behavior tests")
-const testFiles = ["round6", "round7", "round8", "round9", "round10", "round11", "round12", "round13", "round14"].map((name) => `tests/${name}.test.mjs`)
+const testFiles = ["round6", "round7", "round8", "round9", "round10", "round11", "round12", "round13", "round14", "round15"].map((name) => `tests/${name}.test.mjs`)
 // 父进程不能预置 NODE_TEST_CONTEXT：那会让 node --test 跳过全部测试文件。
 // node --test 自身会给测试子进程设置该标记，guard/invite 的测试门控仍按真实测试语义生效。
 const testEnv = { ...process.env }
@@ -88,7 +90,7 @@ const testRun = spawnSync(process.execPath, ["--test", ...testFiles], {
   stdio: "inherit",
 })
 if (testRun.error) console.error(testRun.error)
-ok(testRun.status === 0, `round6-round14 真实行为回归（${testFiles.length} 文件）`)
+ok(testRun.status === 0, `round6-round15 真实行为回归（${testFiles.length} 文件）`)
 
 console.log("hygiene")
 const walk = (dir) =>
