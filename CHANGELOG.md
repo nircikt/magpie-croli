@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.32
+- 修复 refresh-lock「较新优先」post-await 再合并的代数竞态：`clear()` 若恰好发生在 `await running.promise` 期间，再合并判定沿用了 await 前读到的旧 `curGen`，与被 clear 后新起在途的（已 bump 的）gen 不等 → 两个较新代调用方都判定「无可合并」→ 各自跑 fn → 单飞契约破裂、同一枚一次性 refresh_token 被双消耗（第二次必 invalid_grant）。改为 await 恢复后按当前代数 `againGen` 重判，使后者合并进前者已开的新代在途。系 round29 clear-inflight 修复在同分支的残留缺口。
+- 实证探针：构造「旧代在途未 settle + 两个较新代调用方进入 await + clear + 旧结果不够新」竞态，修复前 fn 执行 2 次（["B","C"] 双消耗），修复后 1 次（C 合并 B）。round10/29 无回归。
+- 本轮逐行复核 r29 批量审过的 request-rewrite/http/credential/account-name/status/checkin/store/usage-cache 与 index.mjs 余段：sync store 原子写无 async tmp 互踩、usage-cache SWR/gen 闸、readBody 超时/abort 归一、errorText 先截断再正则、uid 回退链、maskPhone/非字符串回退、reconcile 差集、isLoginBroken 仅测试引用（生产走 isAccountSessionRejected）均无新缺陷。
+- 回归 round32（3 用例）：clear×较新优先竞态单飞、无 clear 再合并单飞（不回归）、旧结果够新复用不跑自身 fn。全量 281/281、CHECK PASS。已推 main。
 ## 0.1.31
 - 修复额度窗口构造器钱包分支 display 归一缺口：`usageWindow` balance 分支原 `display ?? fallback` 让非字符串 display（数字/对象）原样泄漏进窗口，与 textOnly/aside/used 三分支的 `String()` 契约不一致，宿主可渲染出 `[object Object]`/裸数字。改为 truthy 判定 + `String(display)`，与其余分支完全同口径（空串/0 走 fallback 余额文案）。
 - 本轮完成 src 全模块盘点深审（quota.mjs 为本会话此前唯一未逐行复核的模块；index.mjs 余段 320-636、catalog 空目录负缓存、renewFor 回放/清理、trackConversation EOF 收尾复无新缺陷）。

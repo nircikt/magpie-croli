@@ -36,8 +36,13 @@ export function createRefreshLock({ replayMs = 60_000, now = Date.now } = {}) {
         } catch {}
         // 旧在途 settle 后，同代更新的其它调用方可能已开新在途：再合并一次，
         // 避免多个更新调用方各自跑 fn 双消耗同一枚一次性 refresh_token。
+        // 0.1.32：clear() 可能正好发生在上面 await 期间——此处必须按「当前代数」重判，
+        // 不能沿用 await 前读到的旧 curGen。否则被 clear 作废后新起的在途（gen 已 bump）
+        // 与旧 curGen 不等 → 两个较新代调用方都判定「无可合并」→ 各自跑 fn → 单飞契约破裂、
+        // 同一枚一次性 refresh_token 被双消耗（第二次必 invalid_grant）。
         const again = inflight.get(k)
-        if (again && again !== running && again.gen === curGen) {
+        const againGen = gens.get(k) ?? 0
+        if (again && again !== running && again.gen === againGen) {
           const againOlder = minExpires != null && again.minExpires != null && Number(again.minExpires) < Number(minExpires)
           if (!againOlder) return again.promise
         }
